@@ -11,6 +11,7 @@ POST api/queue {"action": "add", "workItem": "1234", "cwd": "<a path from projec
                {"action": "cancel" | "first" | "release", "id": "<item id>"}
                {"action": "limit", "cwd": "<a path from projects>", "max": 2}
                {"action": "open", "cwd": "<a path from projects>"}
+               {"action": "orchestrate", "cwd": "<a path from projects>"}
 
 An item starts when its project has a free slot (one by default, as two
 sessions in one working copy get in each other's way) and fewer than
@@ -31,7 +32,10 @@ the board folder, so a restart picks it up.
 
 "open" starts an empty `claude --session-id <id>` in a project right away. It
 is not a queue item: it takes no slot, and memory pressure doesn't hold it (the
-page asks first).
+page asks first). "orchestrate" does the same with the fixed prompt
+`orchestrate adopt`, at most once per project within ORCHESTRATE_MS: a finishing
+orchestrator starts a successor that adopts the project's solo deliver sessions,
+and two finishing at once must not start two.
 
 Only a work item number and one of the projects that sessions have reported can
 be sent: the server never runs text from a request.
@@ -64,6 +68,8 @@ MAX_PER_PROJECT = 8
 TICK_S = 5
 GONE_MS = 60_000  # a status file this old belongs to a session that is gone
 START_MS = 180_000  # a started item with no status file after this never came up
+ORCHESTRATE_PROMPT = "orchestrate adopt"
+ORCHESTRATE_MS = START_MS  # a second "orchestrate" for a project inside this is refused
 KEEP_ENDED = 20  # finished, failed and cancelled items kept for the page
 KEEP_STARTED = 500  # session ids of trimmed items, so their sessions never count as outside ones
 # Memory pressure, in percent of RAM and of the commit limit, that holds the queue:
@@ -465,6 +471,19 @@ class Queue:
                 item = {"id": uuid.uuid4().hex[:12], "workItem": work_item, "cwd": cwd, "name": name,
                         "state": "queued", "queuedAt": now}
                 q["items"].append(item)
+            elif action == "orchestrate":
+                project = check_folder(body, projects)
+                last = q.setdefault("orchestrated", {})
+                since = now - last.get(key(project["path"]), 0)
+                if since < ORCHESTRATE_MS:
+                    raise ValueError(f"an orchestrator was started in {project['name']} {since // 1000} s ago")
+                session_id = str(uuid.uuid4())
+                try:
+                    self.start(project["path"], ORCHESTRATE_PROMPT, session_id)
+                except (OSError, NotImplementedError) as e:
+                    raise ValueError(str(e)) from e
+                last[key(project["path"])] = now
+                item = {"sessionId": session_id, "cwd": project["path"], "name": project["name"], "startedAt": now}
             elif action == "limit":
                 project = check_project(body, projects)
                 q["limits"][key(project["path"])] = check_max(body)
@@ -483,7 +502,7 @@ class Queue:
                     q["items"].remove(item)
                     q["items"].insert(0, item)
             else:
-                raise ValueError("action must be add, cancel, first, release, limit or open")
+                raise ValueError("action must be add, cancel, first, release, limit, open or orchestrate")
             self.step(q)
             self.save(q)
             return item

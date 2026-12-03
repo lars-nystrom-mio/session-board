@@ -108,7 +108,11 @@ install it and how to serve the page. This file is for working on it.
   The `open` action starts an empty `claude --session-id <uuid>` in a project at
   once, outside the queue: no slot, no memory hold (the page confirms instead).
   The page offers it as **+** on a project group and **new session** by the
-  form, matching a group to a project by its sessions' repo root or cwd. It
+  form, matching a group to a project by its sessions' repo root or cwd.
+  `orchestrate` starts one the same way with the fixed `ORCHESTRATE_PROMPT`
+  (`orchestrate adopt`), refused within `ORCHESTRATE_MS` of the last one for
+  that project (`orchestrated` in `queue.json`): a finishing orchestrator calls
+  it for a successor, and two finishing together must not start two. It
   takes no free text, checks `Host`, `Origin` and the JSON content type, and
   never answers CORS preflights. GET and HEAD check `Host` too (`local_host`),
   against DNS rebinding; a session's `curl 127.0.0.1:<port>` still passes. Memory pressure in the newest `machine`

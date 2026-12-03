@@ -10,7 +10,7 @@ import uuid
 from functools import partial
 from pathlib import Path
 
-from serve import GONE_MS, KEEP_ENDED, MACHINE_STALE_MS, START_MS, Handler, Queue, Server, advance, check_launch, child_env, known_projects, launch_command, memory_hold, newest_machine, outside_sessions, same_origin, slot_free, trim
+from serve import GONE_MS, KEEP_ENDED, MACHINE_STALE_MS, ORCHESTRATE_MS, ORCHESTRATE_PROMPT, START_MS, Handler, Queue, Server, advance, check_launch, child_env, known_projects, launch_command, memory_hold, newest_machine, outside_sessions, same_origin, slot_free, trim
 
 
 def write_session(board: Path, sid: str, **fields) -> None:
@@ -453,6 +453,33 @@ class QueueActions(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "not on PATH"):
             self.queue.act({"action": "open", "cwd": self.repo}, self.projects)
         self.assertEqual(self.started, [])
+
+    def test_orchestrate_starts_an_adopting_orchestrator_once_per_window(self):
+        self.write_machine(95, 95)  # memory pressure holds the queue, not this
+        self.add(1)
+        started = self.queue.act({"action": "orchestrate", "cwd": self.repo}, self.projects)
+        self.assertEqual(self.started, [(self.repo, ORCHESTRATE_PROMPT, started["sessionId"])])
+        with self.assertRaisesRegex(ValueError, "orchestrator was started"):
+            self.queue.act({"action": "orchestrate", "cwd": self.repo + os.sep}, self.projects)
+        self.assertEqual(len(self.started), 1)
+        saved = json.loads((self.board / "queue.json").read_text(encoding="utf-8"))
+        self.assertEqual([i["state"] for i in saved["items"]], ["queued"])
+        saved["orchestrated"] = {k: v - ORCHESTRATE_MS for k, v in saved["orchestrated"].items()}
+        (self.board / "queue.json").write_text(json.dumps(saved), encoding="utf-8")
+        self.queue.act({"action": "orchestrate", "cwd": self.repo}, self.projects)
+        self.assertEqual(len(self.started), 2)
+
+    def test_orchestrate_refuses_unknown_folders_and_a_failed_start_keeps_the_window_open(self):
+        with self.assertRaises(ValueError):
+            self.queue.act({"action": "orchestrate", "cwd": "C:\Windows"}, self.projects)
+        def fail(*a):
+            raise FileNotFoundError("claude is not on PATH")
+        self.queue.start = fail
+        with self.assertRaisesRegex(ValueError, "not on PATH"):
+            self.queue.act({"action": "orchestrate", "cwd": self.repo}, self.projects)
+        self.queue.start = lambda *a: self.started.append(a)
+        self.queue.act({"action": "orchestrate", "cwd": self.repo}, self.projects)
+        self.assertEqual(len(self.started), 1)
 
     def test_a_session_started_by_hand_holds_the_slot(self):
         write_session(self.board, "manual", sessionId="manual", cwd=self.repo, repo=None, workItem="9",
