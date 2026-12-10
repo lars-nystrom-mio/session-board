@@ -86,8 +86,8 @@ def plans(now):
         'items': [
             {'workItem': '30277', 'title': 'Delivered lines', 'type': 'User Story', 'start': 'now', 'after': [], 'proposed': False, 'question': None, 'reason': ''},
             {'workItem': '30281', 'title': 'Modify first', 'type': 'Bug', 'start': 'now', 'after': [], 'proposed': False, 'question': None, 'reason': ''},
-            {'workItem': '26219', 'title': 'Rows overlap', 'type': 'Bug', 'start': 'later', 'after': ['30281'], 'proposed': True, 'question': None, 'reason': ''},
-            {'workItem': '29581', 'title': 'SFTP row', 'type': 'User Story', 'start': 'hold', 'after': [], 'proposed': False, 'question': 1, 'reason': ''},
+            {'workItem': '26219', 'title': 'Rows overlap', 'type': 'Product Backlog Item', 'start': 'later', 'after': ['30281'], 'proposed': True, 'question': None, 'reason': ''},
+            {'workItem': '29581', 'title': 'SFTP row', 'type': 'Custom Requirement Type', 'start': 'hold', 'after': [], 'proposed': False, 'question': 1, 'reason': ''},
             {'workItem': '26100', 'title': 'Docs', 'type': 'Task', 'start': 'skip', 'after': [], 'proposed': False, 'question': None, 'reason': 'tasks get no session'},
         ]}
     p = board(P, edi, 'running', 'deliver 30281', now=now)
@@ -319,6 +319,12 @@ class MessagesView(unittest.TestCase):
         self.assertIn('after #30281', rows.nth(2).inner_text())
         self.assertIn('proposed', rows.nth(2).inner_text())
         self.assertIn('Q1', rows.nth(3).inner_text())
+        # A known type is shortened; an unknown one stays on one line inside its row.
+        self.assertEqual(rows.nth(2).locator('.ty').text_content(), 'pbi')
+        ty = rows.nth(3).locator('.ty')
+        self.assertEqual(ty.get_attribute('title'), 'Custom Requirement Type')
+        self.assertLessEqual(ty.bounding_box()['height'], rows.nth(3).bounding_box()['height'])
+        self.assertLess(ty.evaluate('e => e.getBoundingClientRect().height'), 20)
         self.assertEqual(plan.locator('.p-rail path.proposed').count(), 1)
         self.assertIn('1 of 4 done', plan.locator('.p-tally').inner_text())
         # The orchestrator waits on the person, so the board counts it.
