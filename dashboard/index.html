@@ -614,7 +614,7 @@
   button.p-row:hover { background: var(--card-hover); }
   .p-row .node { justify-self: start; margin-left: 9px; width: 10px; height: 10px; border-radius: 50%; position: relative; z-index: 1; }
   .p-row .id { font-family: var(--mono); font-size: 12px; color: var(--run); font-variant-numeric: tabular-nums; }
-  .p-row .ty { font-size: 10.5px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--faint); }
+  .p-row .ty { min-width: 0; font-size: 10.5px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .p-row .tx { font-size: 13px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .p-row .st { justify-self: end; display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); white-space: nowrap; }
   .p-row .st .t { font-family: var(--mono); font-size: 11px; }
@@ -1643,7 +1643,12 @@ addEventListener('resize', fitTiles)
 // A plan of work items that a planning session (an orchestrator) published with
 // board_plan. The board only draws it, at the top of the orchestrator's group:
 // each item's progress comes from the session that reports its work item.
-const PLAN_TYPE = { Bug: 'bug', 'User Story': 'story', Story: 'story', Task: 'task', Feature: 'feat', Epic: 'epic' }
+// Short names for the work item types of the Agile, Scrum, CMMI and Basic processes.
+// Any other type shows as it is, cut to the column.
+const PLAN_TYPE = {
+  Bug: 'bug', 'User Story': 'story', Story: 'story', 'Product Backlog Item': 'pbi', Requirement: 'req',
+  Issue: 'issue', Impediment: 'imped', Task: 'task', Feature: 'feat', Epic: 'epic',
+}
 const PLAN_STARTS = new Set(['now', 'later', 'hold', 'skip'])
 const PLAN_ROW_H = 32  // keep in step with .p-row's height
 
@@ -1755,7 +1760,7 @@ function planHtml(o, plan, bySession) {
     return `<${tag} class="p-row n-${r.cls}"${attrs}>
       <span class="node"></span>
       <span class="id">#${esc(it.workItem)}</span>
-      <span class="ty">${esc(type)}</span>
+      <span class="ty" title="${esc(it.type)}">${esc(type)}</span>
       <span class="tx" title="${esc(it.title)}">${esc(it.title)}</span>
       <span class="st">${r.text}</span>
     </${tag}>`
