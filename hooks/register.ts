@@ -63,6 +63,10 @@ import {
   toolLabel,
   trimAgents,
   workItemOf,
+  ORCHESTRATOR_WAIT,
+  waitsForOrchestrator,
+  wtAttentionArgv,
+  wtAttentionInput,
 } from './lib'
 
 const HEARTBEAT_MS = 5_000
@@ -756,6 +760,24 @@ export const register: Register = (on) => {
     await turnCompleted($, e)
     return next(e)
   })
+
+  // Settings hooks run beneath modules, so after next() Intelligent Terminal's
+  // own Stop hook has marked the tab idle, and this Attention replaces it.
+  // Outside Intelligent Terminal wtcli is missing or refuses; that's ignored.
+  on('classic.Stop', async ($, e, next) => {
+    const result = await next(e)
+    if (board && waitsForOrchestrator(board)) {
+      await $.process
+        .run(wtAttentionArgv(), { stdin: wtAttentionInput(e.session_id, e.cwd, ORCHESTRATOR_WAIT), timeoutMs: 5_000 })
+        .catch(() => {})
+    }
+    return result
+  }).catch(($, e, next) => next(e)) // the board only observes: on failure the stop goes on
+
+  // Claude Code's own idle reminder would put its generic text over the wait.
+  on('classic.Notification', async ($, e, next) =>
+    next(board && waitsForOrchestrator(board) && e.notification_type === 'idle_prompt' ? { ...e, message: ORCHESTRATOR_WAIT } : e),
+  ).catch(($, e, next) => next(e))
 
   // A model request; it streams, so the hook forwards the chunks as they come.
   // The main thread's chunks also move lastStepAt on, which the heartbeat writes.

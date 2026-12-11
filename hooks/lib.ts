@@ -1208,6 +1208,33 @@ export function boardStatus(board: Board, input: Record<string, unknown>, now: n
   return said.join(' ')
 }
 
+// ---- Intelligent Terminal ----------------------------------------------------
+
+// A story session that reached `ready` stays open for its orchestrator's next
+// message (deliver's `keep open: waiting for orchestrator`). Intelligent
+// Terminal's own Stop hook shows it as idle, like a finished one.
+export const ORCHESTRATOR_WAIT = 'Waiting for orchestrator'
+
+export function waitsForOrchestrator(board: Pick<Board, 'done'>): boolean {
+  return /waiting for (the )?orchestrator/i.test(board.done?.note ?? '')
+}
+
+// Intelligent Terminal reads its sidebar state from `wtcli agent-hook`, fed a
+// Claude Code hook's stdin. A Notification shows as Attention with its message.
+export function wtAttentionArgv(): string[] {
+  return ['wtcli.exe', 'agent-hook', '--cli-source', 'claude', '--event', 'agent.notification']
+}
+
+export function wtAttentionInput(sessionId: string, cwd: string, message: string): string {
+  return JSON.stringify({
+    session_id: sessionId,
+    cwd,
+    hook_event_name: 'Notification',
+    notification_type: 'idle_prompt',
+    message,
+  })
+}
+
 // ---- Plans ------------------------------------------------------------------
 
 // A plan of work items that a planning session (an orchestrator) shows on the
