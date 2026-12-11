@@ -774,6 +774,11 @@ export const register: Register = (on) => {
     return result
   }).catch(($, e, next) => next(e)) // the board only observes: on failure the stop goes on
 
+  // Claude Code's own idle reminder would put its generic text over the wait.
+  on('classic.Notification', async ($, e, next) =>
+    next(board && waitsForOrchestrator(board) && e.notification_type === 'idle_prompt' ? { ...e, message: ORCHESTRATOR_WAIT } : e),
+  ).catch(($, e, next) => next(e))
+
   // A model request; it streams, so the hook forwards the chunks as they come.
   // The main thread's chunks also move lastStepAt on, which the heartbeat writes.
   on('turn.step', async function* ($, e, next) {
