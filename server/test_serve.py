@@ -10,7 +10,7 @@ import uuid
 from functools import partial
 from pathlib import Path
 
-from serve import GONE_MS, KEEP_ENDED, MACHINE_STALE_MS, ORCHESTRATE_MS, ORCHESTRATE_PROMPT, START_MS, Handler, Queue, Server, advance, check_launch, child_env, known_projects, launch_command, memory_hold, newest_machine, outside_sessions, same_origin, slot_free, trim
+from serve import GONE_MS, KEEP_ENDED, MACHINE_STALE_MS, ORCHESTRATE_MS, ORCHESTRATE_PROMPT, START_MS, Handler, Queue, Server, advance, check_launch, child_env, find_terminal, known_projects, launch_command, memory_hold, newest_machine, outside_sessions, same_origin, slot_free, trim
 
 
 def write_session(board: Path, sid: str, **fields) -> None:
@@ -187,6 +187,13 @@ class LaunchCommand(unittest.TestCase):
     def test_console_without_wt(self):
         self.assertEqual(launch_command("claude", "C:\\r", "deliver 1", "sid", None), ["claude", "--session-id", "sid", "deliver 1"])
 
+    def test_find_terminal_takes_first_on_path(self):
+        on_path = {"wt": "C:\\wa\\wt.exe", "wtai": "C:\\wa\\wtai.exe"}
+        self.assertEqual(find_terminal("wtai,wt", on_path.get), "C:\\wa\\wtai.exe")
+        self.assertEqual(find_terminal("wtai, wt", {"wt": "C:\\wa\\wt.exe"}.get), "C:\\wa\\wt.exe")
+        self.assertIsNone(find_terminal("wtai,wt", {}.get))
+        self.assertIsNone(find_terminal("", on_path.get))
+
     def test_child_env_drops_what_a_session_set(self):
         env = {"PATH": "p", "CLAUDECODE": "1", "CLAUDE_CODE_ENTRYPOINT": "cli", "NO_COLOR": "1"}
         self.assertEqual(child_env(env), {"PATH": "p"})
@@ -338,10 +345,10 @@ class OutsideSessions(unittest.TestCase):
 class MemoryHold(unittest.TestCase):
     def test_thresholds_and_release(self):
         m = lambda ram, commit: {"ramMb": ram, "ramTotalMb": 100, "commitMb": commit, "commitLimitMb": 100}
-        self.assertIsNone(memory_hold(m(89, 84), held=False))
-        self.assertEqual(memory_hold(m(90, 85), held=False), "memory RAM 90%, commit 85%")
-        self.assertEqual(memory_hold(m(70, 82), held=True), "memory commit 82%")
-        self.assertIsNone(memory_hold(m(84, 79), held=True))
+        self.assertIsNone(memory_hold(m(89, 89), held=False))
+        self.assertEqual(memory_hold(m(90, 90), held=False), "memory RAM 90%, commit 90%")
+        self.assertEqual(memory_hold(m(70, 87), held=True), "memory commit 87%")
+        self.assertIsNone(memory_hold(m(84, 84), held=True))
         self.assertIsNone(memory_hold(None, held=True))
         self.assertIsNone(memory_hold({"ramMb": 1}, held=False))
 

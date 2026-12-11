@@ -2,6 +2,7 @@
 
     python server/serve.py [--port 8765] [--dir <board folder>] [--prompt "deliver #{id}"]
                            [--max-sessions 4] [--idle-minutes 15] [--wt-profile PowerShell]
+                           [--terminal wtai,wt]
 
 GET serves the board folder like `python -m http.server`, directory index
 included, so the page reads `sessions/` the same way.
@@ -75,8 +76,8 @@ KEEP_STARTED = 500  # session ids of trimmed items, so their sessions never coun
 # Memory pressure, in percent of RAM and of the commit limit, that holds the queue:
 # no new item starts from HOLD until both drop below RELEASE. The page's header
 # strip turns orange at the same HOLD values.
-RAM_HOLD, COMMIT_HOLD = 90, 85
-RAM_RELEASE, COMMIT_RELEASE = 85, 80
+RAM_HOLD, COMMIT_HOLD = 90, 90
+RAM_RELEASE, COMMIT_RELEASE = 85, 85
 MACHINE_STALE_MS = 180_000  # an older machine sample doesn't count
 # The page from this repo rather than the board folder's copy, which a session
 # only refreshes when it starts.
@@ -352,13 +353,22 @@ def launch_command(claude: str, cwd: str, prompt: str, session_id: str, wt: str 
     return [wt, "-w", "0", "new-tab", *(["-p", profile] if profile else []), "-d", cwd, *args]
 
 
-def launch(cwd: str, prompt: str, session_id: str, wt_profile: str = "") -> None:
+def find_terminal(names: str, which=shutil.which) -> str | None:
+    """The first of the comma-separated terminals on PATH. wtai is Intelligent
+    Terminal's launcher, which takes the same command line as wt."""
+    for name in (n.strip() for n in names.split(",")):
+        if name and (path := which(name)):
+            return path
+    return None
+
+
+def launch(cwd: str, prompt: str, session_id: str, wt_profile: str = "", terminal: str = "wt") -> None:
     if os.name != "nt":
         raise NotImplementedError("starting a session is only implemented on Windows")
     claude = shutil.which("claude")
     if not claude:
         raise FileNotFoundError("claude is not on PATH")
-    cmd = launch_command(claude, cwd, prompt, session_id, shutil.which("wt"), wt_profile)
+    cmd = launch_command(claude, cwd, prompt, session_id, find_terminal(terminal), wt_profile)
     flags = subprocess.CREATE_NEW_CONSOLE | subprocess.CREATE_NEW_PROCESS_GROUP
     subprocess.Popen(cmd, cwd=cwd, env=child_env(), creationflags=flags,
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -663,6 +673,9 @@ def main() -> None:
                     help="a queued session idle this long, with nothing in the background, frees its slot")
     ap.add_argument("--wt-profile", default="PowerShell",
                     help='the Windows Terminal profile a new tab takes its icon and colors from; "" for none')
+    ap.add_argument("--terminal", default="wtai,wt",
+                    help="terminals to open a new tab in, first found on PATH wins: wtai is Intelligent Terminal, "
+                         "wt is Windows Terminal; none found opens a console window")
     # Find the log first, so that under pythonw.exe an argument error reaches it too.
     pre = argparse.ArgumentParser(add_help=False)
     pre.add_argument("--dir", type=Path, default=default_board_dir())
@@ -677,7 +690,7 @@ def main() -> None:
     board = args.dir.resolve()
     board.mkdir(parents=True, exist_ok=True)
     queue = Queue(board, args.prompt, int(args.idle_minutes * 60_000), args.max_sessions,
-                  start=partial(launch, wt_profile=args.wt_profile))
+                  start=partial(launch, wt_profile=args.wt_profile, terminal=args.terminal))
     handler = type("BoardHandler", (Handler,), {"board": board, "port": args.port, "queue": queue,
                                              "log_ok": not to_file})
     try:

@@ -913,8 +913,8 @@ function memHtml(s) {
 
 // The strip turns orange at the marks where server/serve.py holds the queue
 // (RAM_HOLD and COMMIT_HOLD); it resumes below RAM_RELEASE and COMMIT_RELEASE.
-const RAM_HIGH_PCT = 90, COMMIT_HIGH_PCT = 85
-const RAM_RELEASE_PCT = 85, COMMIT_RELEASE_PCT = 80
+const RAM_HIGH_PCT = 90, COMMIT_HIGH_PCT = 90
+const RAM_RELEASE_PCT = 85, COMMIT_RELEASE_PCT = 85
 const MACHINE_STALE_MS = 180_000  // a sample older than this is shown as stale
 const MEMORY_DRAWER = '@memory'   // openId of the memory drawer, never a session id
 const pct = (part, whole) => Math.round((100 * part) / whole)

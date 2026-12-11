@@ -145,8 +145,9 @@ Stop `python -m http.server` first: both use port 8765. It serves the same
 folder, except that the page itself comes from the repo, so an edit shows on the
 next reload. It adds a **queue** form to the header: pick a project, type a work
 item number, and the item joins the queue. When the project has a free slot, the
-server opens `claude "deliver #1234"` in that folder in a new Windows Terminal
-tab (a new console window without Windows Terminal). The session shows up as a
+server opens `claude "deliver #1234"` in that folder in a new terminal tab:
+Intelligent Terminal (`wtai`) when installed, else Windows Terminal (`wt`), else
+a new console window. `--terminal` sets the order (`wtai,wt`). The session shows up as a
 tile like any other, with the work item on it from the start.
 
 A project runs one queued item at a time unless you raise its limit with the
@@ -183,8 +184,8 @@ and it reads `queue.json` directly, so the server doesn't have to be running.
 The tool is deferred, so a session finds it through tool search when it plans
 work, and other sessions get no extra context.
 
-Under memory pressure, from 90% RAM or 85% commit charge, the queue holds: no new
-item starts until both drop below 85% and 80%. Queued items say so. Without a
+Under memory pressure, from 90% RAM or 90% commit charge, the queue holds: no new
+item starts until both drop below 85%. Queued items say so. Without a
 fresh memory sample (one from the last 3 minutes) the queue never holds.
 
 To start an empty session instead, click **+** on a project's group header (with
@@ -291,7 +292,7 @@ grown since the first sample.
 The same sample reads the whole PC: a line under the counts shows RAM in use,
 the share of it Claude's sessions take, and commit charge (what processes have
 been promised, against RAM plus the page file). It turns orange from 90% RAM or
-85% commit. Click it for every live session ranked by memory, biggest first, to
+90% commit. Click it for every live session ranked by memory, biggest first, to
 pick one to close.
 
 A session that scheduled its own wakeups (`CronCreate`, `/loop`,
