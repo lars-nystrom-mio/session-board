@@ -1,5 +1,5 @@
 import { describe, expect, mock, test } from 'claude-code/testing'
-import { STALE_BOARD_MS, removeScript, staleBoards, clip, clipLines, promptParts, promptLine, costDayOf, localDay, addMessage, crossSessionMessage, peerNotice, sendTarget, MAX_MESSAGES, boardStatus, progressOf, progressText, boardPlan, planWaiting, plannedWork, pruneShells, shellReported, shellToolDone, SHELL_MAX_MS, addPrs, adoOrgOf, cronFired, cronToolDone, nextCronMatch, pruneCrons, CRON_EXPIRY_MS, WAKEUP_ID, adoPrLink, adoPrLookupOf, adoPrShowArgv, adoRepoOf, cacheTtlOf, stepSeen, streamed, toolEndSeen, childLabel, deriveState, freshBoard, memoryOf, parseMachine, parseProbe, prLinksOf, prsOfTool, pushEvent, projectDirName, scansForPrs, sessionTitleOf, slashCommand, housekeepingCommand, summarize, toolLabel, trimAgents, workItemOf, skillTakesWorkItem, skillWorkItem, skillRulesOf, DEFAULT_SKILL_RULES, MAX_AGENTS, MAX_EVENTS, MEMORY_HISTORY, type ProcRec } from './lib'
+import { STALE_BOARD_MS, removeScript, staleBoards, clip, clipLines, promptParts, promptLine, costDayOf, localDay, addMessage, crossSessionMessage, peerNotice, sendTarget, MAX_MESSAGES, boardStatus, progressOf, progressText, boardPlan, planWaiting, plannedWork, pruneShells, shellReported, shellToolDone, SHELL_MAX_MS, addPrs, adoOrgOf, cronFired, cronToolDone, nextCronMatch, pruneCrons, CRON_EXPIRY_MS, WAKEUP_ID, adoPrLink, adoPrLookupOf, adoPrShowArgv, adoRepoOf, cacheTtlOf, stepSeen, streamed, toolEndSeen, childLabel, deriveState, freshBoard, memoryOf, parseMachine, parseProbe, prLinksOf, prsOfTool, pushEvent, projectDirName, scansForPrs, sessionTitleOf, slashCommand, housekeepingCommand, summarize, toolLabel, trimAgents, workItemOf, skillTakesWorkItem, skillWorkItem, skillRulesOf, DEFAULT_SKILL_RULES, MAX_AGENTS, MAX_EVENTS, MEMORY_HISTORY, type ProcRec, ORCHESTRATOR_WAIT, waitsForOrchestrator, wtAttentionArgv, wtAttentionInput } from './lib'
 
 describe('summaries', () => {
   test('a tool call becomes one short line', async () => {
@@ -1365,5 +1365,26 @@ describe('turn.step failures', () => {
     expect(requests).toBe(1)
     expect(chunks).toEqual([{ kind: 'text', index: 0, text: 'hi' }])
     expect(failed).toBe(false)
+  })
+})
+
+describe('Intelligent Terminal', () => {
+  test('a session done but kept open for its orchestrator is waiting', async () => {
+    expect(waitsForOrchestrator({ done: { at: 1, note: 'keep open: waiting for orchestrator' } })).toBe(true)
+    expect(waitsForOrchestrator({ done: { at: 1, note: 'Keep open: waiting for the orchestrator (READY sent)' } })).toBe(true)
+    expect(waitsForOrchestrator({ done: { at: 1, note: 'parked (context), re-queued' } })).toBe(false)
+    expect(waitsForOrchestrator({ done: { at: 1, note: '' } })).toBe(false)
+    expect(waitsForOrchestrator({ done: null })).toBe(false)
+  })
+
+  test('the attention event is a Claude Notification hook input for wtcli', async () => {
+    expect(wtAttentionArgv()).toEqual(['wtcli.exe', 'agent-hook', '--cli-source', 'claude', '--event', 'agent.notification'])
+    expect(JSON.parse(wtAttentionInput('s-1', 'C:\\repo', ORCHESTRATOR_WAIT))).toEqual({
+      session_id: 's-1',
+      cwd: 'C:\\repo',
+      hook_event_name: 'Notification',
+      notification_type: 'idle_prompt',
+      message: 'Waiting for orchestrator',
+    })
   })
 })
