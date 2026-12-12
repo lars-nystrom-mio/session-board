@@ -309,6 +309,17 @@ class MessagesView(unittest.TestCase):
         self.assertEqual(rows.count(), 2)
         self.assertIn('Probe reply', rows.first.inner_text())
 
+    def test_the_session_id_copies_from_its_icon(self):
+        self.page.context.grant_permissions(['clipboard-read', 'clipboard-write'])
+        self.tile(B).click()
+        self.settled()
+        icon = self.page.locator(f'#d-body .copy-icon[data-copy="{B}"]')
+        self.assertEqual(icon.get_attribute('title'), 'copy session id')
+        icon.click()
+        self.assertEqual(self.page.evaluate('navigator.clipboard.readText()'), B)
+        self.assertIn('copied', icon.get_attribute('class'))
+        self.assertEqual(icon.locator('svg').count(), 1)  # the icon stays, no text replaces it
+
     def test_a_plan_shows_above_its_orchestrator_with_each_items_session(self):
         plan = self.page.locator('.plan', has=self.page.locator('.p-by', has_text='orchestrate 24190'))
         self.assertIn('Waiting for your go and 1 answer', plan.locator('.p-gate').inner_text())
