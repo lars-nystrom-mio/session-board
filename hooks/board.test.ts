@@ -372,6 +372,9 @@ describe('PR approval and merge from the session\'s own calls', () => {
     expect(one('gh pr merge 32 --squash', '✓ Squashed and merged pull request o/claude-skills#32 (Fix)'))
       .toEqual({ host: 'github', number: 32, repo: 'claude-skills', merged: true })
     expect(one('gh pr merge 32 --auto --squash', '! Pull request o/r#32 will be automatically merged via squash when all requirements are met')).toBe(null)
+    // Without a terminal, gh prints nothing on success.
+    expect(one("cd 'C:/x' && gh pr merge 91 --squash --delete-branch", 'Updating fcb2740..3214da7\nFast-forward'))
+      .toEqual({ host: 'github', number: 91, repo: null, merged: true })
     expect(one('gh pr view 12', 'title: x\nstate: OPEN')).toBe(null)
   })
 
