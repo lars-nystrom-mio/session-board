@@ -27,6 +27,12 @@ install it and how to serve the page. This file is for working on it.
   A tile's PR shows a green ✓ when approved, a purple one when merged. Output
   of commands that only read files (`onlyReads`: `rg`, `cat`, `git diff`, …)
   is never scanned for PR links, since those are in the text being read.
+  `az repos pr update --status completed` counts as merged even with
+  `-o none`, and `curl`/`Invoke-RestMethod` on Azure DevOps'
+  `_apis/git/pullrequests/<id>` is read like `az repos pr show`.
+  A tool line (`summarize`) passes through `maskSecrets` before it is
+  clipped, so a bearer token, `-u user:pass`, a URL password, a `token=`
+  query or a `…_TOKEN=` assignment never reaches the status file.
   It also registers `board_queue` (deferred, read-only) for planning sessions.
   It reads `queue.json` and the status files through `$.fs`, not through the
   server, and `plannedWork` in `lib.ts` formats the answer. A session counts

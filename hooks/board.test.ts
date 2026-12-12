@@ -1,5 +1,5 @@
 import { describe, expect, mock, test } from 'claude-code/testing'
-import { STALE_BOARD_MS, removeScript, staleBoards, clip, clipLines, promptParts, promptLine, costDayOf, localDay, addMessage, crossSessionMessage, peerNotice, sendTarget, MAX_MESSAGES, boardStatus, progressOf, progressText, boardPlan, planWaiting, plannedWork, pruneShells, shellReported, shellToolDone, SHELL_MAX_MS, addPrs, markPrs, prStatusesOf, adoOrgOf, cronFired, cronToolDone, nextCronMatch, pruneCrons, CRON_EXPIRY_MS, WAKEUP_ID, adoPrLink, adoPrLookupOf, adoPrShowArgv, adoRepoOf, cacheTtlOf, stepSeen, streamed, toolEndSeen, childLabel, deriveState, freshBoard, memoryOf, parseMachine, parseProbe, prLinksOf, prsOfTool, pushEvent, projectDirName, scansForPrs, sessionTitleOf, slashCommand, housekeepingCommand, summarize, toolLabel, trimAgents, workItemOf, skillTakesWorkItem, skillWorkItem, skillRulesOf, DEFAULT_SKILL_RULES, MAX_AGENTS, MAX_EVENTS, MEMORY_HISTORY, type ProcRec, ORCHESTRATOR_WAIT, waitsForOrchestrator, wtAttentionArgv, wtAttentionInput } from './lib'
+import { STALE_BOARD_MS, removeScript, staleBoards, clip, clipLines, promptParts, promptLine, costDayOf, localDay, addMessage, crossSessionMessage, peerNotice, sendTarget, MAX_MESSAGES, boardStatus, progressOf, progressText, boardPlan, planWaiting, plannedWork, pruneShells, shellReported, shellToolDone, SHELL_MAX_MS, addPrs, maskSecrets, markPrs, prStatusesOf, adoOrgOf, cronFired, cronToolDone, nextCronMatch, pruneCrons, CRON_EXPIRY_MS, WAKEUP_ID, adoPrLink, adoPrLookupOf, adoPrShowArgv, adoRepoOf, cacheTtlOf, stepSeen, streamed, toolEndSeen, childLabel, deriveState, freshBoard, memoryOf, parseMachine, parseProbe, prLinksOf, prsOfTool, pushEvent, projectDirName, scansForPrs, sessionTitleOf, slashCommand, housekeepingCommand, summarize, toolLabel, trimAgents, workItemOf, skillTakesWorkItem, skillWorkItem, skillRulesOf, DEFAULT_SKILL_RULES, MAX_AGENTS, MAX_EVENTS, MEMORY_HISTORY, type ProcRec, ORCHESTRATOR_WAIT, waitsForOrchestrator, wtAttentionArgv, wtAttentionInput } from './lib'
 
 describe('summaries', () => {
   test('a tool call becomes one short line', async () => {
@@ -343,6 +343,17 @@ describe('PR approval and merge from the session\'s own calls', () => {
     expect(one('az repos pr set-vote --id 36319 --vote approve', '{ "vote": 10 }')).toEqual({ host: 'ado', number: 36319, repo: null, approved: true })
     expect(one('az repos pr show --id 36319 --query "reviewers[].vote" -o tsv', '10\n0\n')?.approved).toBe(true)
     expect(one('az repos pr show --id 36319 --query status -o tsv', 'completed\n')?.merged).toBe(true)
+    expect(one('az repos pr update --organization https://dev.azure.com/mioit --id 38996 --status completed --delete-source-branch true -o none', ''))
+      .toEqual({ host: 'ado', number: 38996, repo: null, merged: true })
+    expect(one('az repos pr update --id 38996 --status abandoned -o none', '')?.merged).toBe(false)
+    expect(one('az repos pr update --id 38996 --title "x y" -o none', '')).toBe(null)
+    // The REST API prints the same JSON.
+    const rest = "curl -s -H 'Authorization: Bearer x' \"https://dev.azure.com/mioit/Mio.Nyce/_apis/git/pullrequests/38996?api-version=7.1\""
+    expect(one(rest, ado([10], 38996, 'completed'))).toEqual({ host: 'ado', number: 38996, repo: null, approved: true, merged: true })
+    expect(prStatusesOf('PowerShell', sh('Invoke-RestMethod -Uri https://dev.azure.com/o/p/_apis/git/repositories/R/pullrequests/38996 -Headers $h | ConvertTo-Json -Depth 5'),
+      ado([0], 38996))[0]).toEqual({ host: 'ado', number: 38996, repo: null, approved: false, merged: false })
+    expect(one(rest.replace('38996?', '38996/threads?'), '{"value":[{"status":"active"}]}')).toBe(null)
+    expect(one(rest, ado([10], 1))).toBe(null)
     // The id can come from the output alone.
     expect(one('az repos pr show --id=$id', ado([10]))?.number).toBe(36319)
   })
@@ -405,6 +416,31 @@ describe('PR approval and merge from the session\'s own calls', () => {
     // With no number and two PRs of that host, nothing.
     addPrs(board, prLinksOf('https://github.com/o/r/pull/13'), 7)
     expect(markPrs(board, { host: 'github', number: null, repo: null, approved: false }, 8)).toEqual([])
+  })
+})
+
+describe('credentials in what the board stores', () => {
+  test('tokens, passwords and keys are masked', async () => {
+    const jwt = 'eyJ0eXAiOiJKV1QiLCJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ4In0.c2lnbmF0dXJl'
+    expect(maskSecrets(`curl -s -H 'Authorization: Bearer ${jwt}' "https://dev.azure.com/o/_apis/x"`))
+      .toBe(`curl -s -H 'Authorization: Bearer •••' "https://dev.azure.com/o/_apis/x"`)
+    expect(maskSecrets('curl -H "Authorization: Basic dXNlcjpwYXNzd29yZA=="')).toBe('curl -H "Authorization: Basic •••"')
+    expect(maskSecrets('curl -H "Authorization: token ghp_abcdefghijklmnop"')).toBe('curl -H "Authorization: token •••"')
+    expect(maskSecrets('curl -u lars:s3cretpass https://x')).toBe('curl -u lars:••• https://x')
+    expect(maskSecrets('git clone https://lars:ghp_abcdef123456@github.com/o/r')).toBe('git clone https://lars:•••@github.com/o/r')
+    expect(maskSecrets('curl "https://x/api?a=1&access_token=abc123&b=2"')).toBe('curl "https://x/api?a=1&access_token=•••&b=2"')
+    expect(maskSecrets('AZURE_DEVOPS_EXT_PAT=abcdefgh az repos pr list')).toBe('AZURE_DEVOPS_EXT_PAT=••• az repos pr list')
+    expect(maskSecrets("$env:GH_TOKEN = 'ghp_abcdefgh'; gh pr view")).toBe("$env:GH_TOKEN = '•••'; gh pr view")
+    // Ordinary commands are left alone.
+    for (const plain of ['git log -1 --format=%H', 'rg -n "token usage" docs', 'az repos pr show --id 1 --query status', 'curl https://example.com/a?b=c'])
+      expect(maskSecrets(plain)).toBe(plain)
+  })
+
+  test('the tool line is masked before it is clipped', async () => {
+    const line = summarize('Bash', { command: `curl -s -H 'Authorization: Bearer ${'x'.repeat(300)}' https://dev.azure.com` })
+    expect(line).toContain('Bearer •••')
+    expect(line).not.toContain('xxxxxxxx')
+    expect(summarize('WebFetch', { url: 'https://x/a?token=abcdef' })).toBe('https://x/a?token=•••')
   })
 })
 

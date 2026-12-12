@@ -345,13 +345,29 @@ export function toolLabel(tool: string): string {
   return mcp ? `${(mcp[1] ?? '').replace(/^claude_ai_/, '')} · ${mcp[2]}` : tool
 }
 
+// Credentials in a command or URL, masked before the board stores any of it:
+// the status file sits on disk and the page shows it. Masking comes before
+// clipping, so a token cut off at the edge is masked too.
+const SECRETS: [RegExp, string][] = [
+  [/\b(Bearer|Basic)\s+[\w.~+/=-]{8,}/gi, '$1 •••'],
+  [/(Authorization:\s*)(?!(?:Bearer|Basic)\b)((?:token|Token|PAT)\s+)?[^\s'"]{8,}/gi, '$1$2•••'],
+  [/((?:^|\s)(?:-u|--user)[=\s]+["']?[^\s:'"]*:)[^\s'"@]+/g, '$1•••'],
+  [/(\b[a-z][\w+.-]*:\/\/[^\s:/@'"]*:)[^\s@/'"]+@/gi, '$1•••@'],
+  [/([?&](?:access_token|token|api[-_]?key|key|sig|password|pat|secret)=)[^&\s'"#]+/gi, '$1•••'],
+  [/\b([A-Z][A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|PAT|API_KEY|APIKEY)[A-Z0-9_]*\s*=\s*["']?)[^\s'"]{6,}/g, '$1•••'],
+]
+
+export function maskSecrets(text: string): string {
+  return SECRETS.reduce((t, [re, to]) => t.replace(re, to), text)
+}
+
 // One short line saying what a tool call is doing.
 export function summarize(tool: string, input: Record<string, unknown>): string {
   const s = (key: string) => (typeof input[key] === 'string' ? (input[key] as string) : '')
   switch (tool) {
     case 'Bash':
     case 'PowerShell':
-      return clip(s('command'), 120)
+      return clip(maskSecrets(s('command')), 120)
     case 'Read':
     case 'Write':
     case 'Edit':
@@ -366,7 +382,7 @@ export function summarize(tool: string, input: Record<string, unknown>): string 
     case 'Skill':
       return clip(`${s('skill')} ${s('args')}`, 120)
     case 'WebFetch':
-      return clip(s('url'), 120)
+      return clip(maskSecrets(s('url')), 120)
     case 'WebSearch':
       return clip(s('query'), 120)
     case 'SendMessage':
@@ -376,7 +392,7 @@ export function summarize(tool: string, input: Record<string, unknown>): string 
       return clip(questions?.[0]?.question ?? '', 160)
     }
     default:
-      return clip(s('description') || s('command') || s('query') || s('url'), 120)
+      return clip(maskSecrets(s('description') || s('command') || s('query') || s('url')), 120)
   }
 }
 
@@ -780,7 +796,7 @@ export function prsOfTool(tool: string, input: Record<string, unknown>, output: 
 }
 
 // What finished `az repos pr` and `gh pr` calls say about a PR: whether
-// it is approved and whether it is merged. The board never asks itself: it
+// it is approved and whether it is merged (also Azure DevOps' REST API). The board never asks itself: it
 // reads what the session ran, such as after "PR 36067 approved" in a prompt.
 // Each field is set only when the output answers it. Azure DevOps: approved
 // is a vote of 10 or 5 and none below 0, merged is `status` `completed`.
@@ -789,7 +805,10 @@ export function prsOfTool(tool: string, input: Record<string, unknown>, output: 
 // names none (the branch's PR); `markPrs` then needs the session to have one.
 export type PrStatus = { host: 'github' | 'ado'; number: number | null; repo: string | null; approved?: boolean; merged?: boolean }
 
-const PR_CALL = /\b(?:az\s+repos\s+pr\s+([\w-]+)|gh\s+pr\s+([\w-]+))[^;&|\n]*/gi
+// The third form is Azure DevOps' REST API for one PR (curl or
+// Invoke-RestMethod), which prints the same JSON as `az repos pr show`; a
+// path past the id (`/threads`, whose comments have a status too) isn't it.
+const PR_CALL = /\b(?:az\s+repos\s+pr\s+([\w-]+)|gh\s+pr\s+([\w-]+)|(?:curl|invoke-restmethod|irm|invoke-webrequest|iwr)\b[^;&|\n]*?\/_apis\/git\/(?:repositories\/[^/\s"'?]+\/)?pullrequests\/(\d+)(?![\w/]))[^;&|\n]*/gi
 
 // The top-level JSON objects in a piece of output, in order.
 function jsonChunks(text: string): string[] {
@@ -814,12 +833,12 @@ function jsonChunks(text: string): string[] {
 function prStatusOfCall(call: RegExpMatchArray, output: string): PrStatus | null {
   // Quoted text with spaces is a description or a title, not an option.
   const args = call[0].replace(/"[^"]*\s[^"]*"|'[^']*\s[^']*'/g, '""')
-  const verb = (call[1] ?? call[2] ?? '').toLowerCase()
+  const verb = (call[1] ?? call[2] ?? (call[3] !== undefined ? 'rest' : '')).toLowerCase()
   const bare = output.trim()
-  if (call[1] !== undefined) {
-    if (!['show', 'update', 'set-vote'].includes(verb)) return null
+  if (call[1] !== undefined || call[3] !== undefined) {
+    if (!['show', 'update', 'set-vote', 'rest'].includes(verb)) return null
     const ids = new Set([...output.matchAll(/"pullRequestId":\s*(\d+)/g)].map((m) => Number(m[1])))
-    const named = args.match(/\s--id[=\s]+["']?(\d+)/)?.[1]
+    const named = call[3] ?? args.match(/\s--id[=\s]+["']?(\d+)/)?.[1]
     const number = named !== undefined ? Number(named) : ids.size === 1 ? [...ids][0]! : null
     if (number === null || ids.size > 1 || (ids.size === 1 && !ids.has(number))) return null
     const status: PrStatus = { host: 'ado', number, repo: null }
@@ -829,7 +848,11 @@ function prStatusOfCall(call: RegExpMatchArray, output: string): PrStatus | null
     if (votes.length) status.approved = votes.some((v) => v >= 5) && !votes.some((v) => v < 0)
     const state = output.match(/"status":\s*"(\w+)"/)?.[1] ??
       (/--query[=\s]+["']?status\b/i.test(args) ? bare.match(/^(active|completed|abandoned)$/i)?.[1] : undefined)
+    // `az repos pr update --status completed -o none` prints nothing; one that
+    // can't complete the PR fails, and a failed call is never read.
+    const set = verb === 'update' ? args.match(/\s--status[=\s]+["']?(completed|abandoned)\b/i)?.[1] : undefined
     if (state) status.merged = state.toLowerCase() === 'completed'
+    else if (set) status.merged = set.toLowerCase() === 'completed'
     return status.approved === undefined && status.merged === undefined ? null : status
   }
   if (!['view', 'review', 'merge'].includes(verb)) return null
