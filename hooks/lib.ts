@@ -52,6 +52,10 @@ export type PrRec = {
   number: number
   host: 'github' | 'ado'
   at: number
+  // When the session's own `az repos pr` or `gh pr` call first showed it
+  // approved or merged (`prStatusesOf`); gone once a later call shows it isn't.
+  approved?: number
+  merged?: number
 }
 
 export type Waiting = {
@@ -734,13 +738,30 @@ export function prLinksOf(text: string): Omit<PrRec, 'at'>[] {
   return found.size > MAX_PRS_PER_TEXT ? [] : [...found.values()]
 }
 
+// Commands that only read files or history: a PR link in what they print is
+// in the code or docs being read (a test's made-up URL), not this session's.
+const READERS = new Set(['cd', 'pushd', 'set-location', 'rg', 'grep', 'egrep', 'fgrep', 'cat', 'head', 'tail', 'sed', 'awk',
+  'less', 'more', 'type', 'wc', 'sort', 'uniq', 'cut', 'tr', 'nl', 'ls', 'find', 'findstr', 'get-content', 'gc',
+  'select-string', 'sls', 'get-childitem', 'gci', 'dir'])
+const GIT_READERS = new Set(['diff', 'show', 'log', 'grep', 'blame', 'status', 'ls-files', 'cat-file'])
+
+function onlyReads(command: string): boolean {
+  const words = command.split(/&&|\|\||[;|\n]/).map((part) => part.trim()).filter(Boolean)
+    .map((part) => part.match(/^(?:\w+=\S*\s+)*["']?([\w.:\\/-]+?)(?:\.exe)?["']?(?:\s+(?:-\S+\s+)*([\w-]+))?(?:\s|$)/))
+  return words.length > 0 && words.every((m) => {
+    const name = m?.[1]?.split(/[\\/]/).at(-1)?.toLowerCase()
+    return name !== undefined && (READERS.has(name) || (name === 'git' && GIT_READERS.has(m?.[2]?.toLowerCase() ?? '')))
+  })
+}
+
 // Tools whose output can name a PR this session made or works on. Listings
 // are skipped, matched as the gh or az call itself: a PR body passed in the
-// same command can mention "pr list" in prose.
+// same command can mention "pr list" in prose. So are commands that only
+// read files (`onlyReads`).
 export function scansForPrs(tool: string, input: Record<string, unknown>): boolean {
   if (tool === 'Bash' || tool === 'PowerShell') {
     const command = typeof input.command === 'string' ? input.command : ''
-    return !/\b(?:gh|az\s+repos)\s+pr\s+list\b/i.test(command)
+    return !/\b(?:gh|az\s+repos)\s+pr\s+list\b/i.test(command) && !onlyReads(command)
   }
   return tool === 'Agent' || tool.startsWith('mcp__')
 }
@@ -756,6 +777,120 @@ export function prsOfTool(tool: string, input: Record<string, unknown>, output: 
     if (lookup && prs.some((p) => p.host === 'ado' && p.number === lookup?.id)) lookup = null
   }
   return { prs, lookup }
+}
+
+// What finished `az repos pr` and `gh pr` calls say about a PR: whether
+// it is approved and whether it is merged. The board never asks itself: it
+// reads what the session ran, such as after "PR 36067 approved" in a prompt.
+// Each field is set only when the output answers it. Azure DevOps: approved
+// is a vote of 10 or 5 and none below 0, merged is `status` `completed`.
+// GitHub: `reviewDecision`, `state` (or `mergedAt`), `gh pr review --approve`
+// and `gh pr merge`'s "merged pull request". `number` is null when the call
+// names none (the branch's PR); `markPrs` then needs the session to have one.
+export type PrStatus = { host: 'github' | 'ado'; number: number | null; repo: string | null; approved?: boolean; merged?: boolean }
+
+const PR_CALL = /\b(?:az\s+repos\s+pr\s+([\w-]+)|gh\s+pr\s+([\w-]+))[^;&|\n]*/gi
+
+// The top-level JSON objects in a piece of output, in order.
+function jsonChunks(text: string): string[] {
+  const out: string[] = []
+  let depth = 0
+  let start = -1
+  let quoted = false
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]
+    if (quoted) {
+      if (c === '\\') i++
+      else if (c === '"') quoted = false
+    } else if (c === '"' && depth > 0) quoted = true
+    else if (c === '{') {
+      if (depth++ === 0) start = i
+    } else if (c === '}' && depth > 0 && --depth === 0) out.push(text.slice(start, i + 1))
+  }
+  return out
+}
+
+// One call with its own output.
+function prStatusOfCall(call: RegExpMatchArray, output: string): PrStatus | null {
+  // Quoted text with spaces is a description or a title, not an option.
+  const args = call[0].replace(/"[^"]*\s[^"]*"|'[^']*\s[^']*'/g, '""')
+  const verb = (call[1] ?? call[2] ?? '').toLowerCase()
+  const bare = output.trim()
+  if (call[1] !== undefined) {
+    if (!['show', 'update', 'set-vote'].includes(verb)) return null
+    const ids = new Set([...output.matchAll(/"pullRequestId":\s*(\d+)/g)].map((m) => Number(m[1])))
+    const named = args.match(/\s--id[=\s]+["']?(\d+)/)?.[1]
+    const number = named !== undefined ? Number(named) : ids.size === 1 ? [...ids][0]! : null
+    if (number === null || ids.size > 1 || (ids.size === 1 && !ids.has(number))) return null
+    const status: PrStatus = { host: 'ado', number, repo: null }
+    let votes = [...output.matchAll(/"vote":\s*(-?\d+)/g)].map((m) => Number(m[1]))
+    // `--query "reviewers[].vote" -o tsv` prints the bare numbers.
+    if (!votes.length && /--query[=\s]+\S*vote/i.test(args) && /^\[?[\s,\d-]*\]?$/.test(bare)) votes = [...bare.matchAll(/-?\d+/g)].map(Number)
+    if (votes.length) status.approved = votes.some((v) => v >= 5) && !votes.some((v) => v < 0)
+    const state = output.match(/"status":\s*"(\w+)"/)?.[1] ??
+      (/--query[=\s]+["']?status\b/i.test(args) ? bare.match(/^(active|completed|abandoned)$/i)?.[1] : undefined)
+    if (state) status.merged = state.toLowerCase() === 'completed'
+    return status.approved === undefined && status.merged === undefined ? null : status
+  }
+  if (!['view', 'review', 'merge'].includes(verb)) return null
+  const url = args.match(/https:\/\/github\.com\/[\w.-]+\/([\w.-]+)\/pull\/(\d+)/i)
+  const positional = args.slice(call[0].indexOf(verb) + verb.length).match(/^(?:\s+-[-\w]+(?:[=\s]+(?!-)\S+)?)*?\s+["']?#?(\d+)["']?(?=\s|$)/)?.[1]
+  const repoFlag = args.match(/\s(?:-R|--repo)[=\s]+["']?[\w.-]+\/([\w.-]+)/)?.[1]
+  const status: PrStatus = { host: 'github', number: url ? Number(url[2]) : positional !== undefined ? Number(positional) : null, repo: url?.[1] ?? repoFlag ?? null }
+  const named = output.match(/(?:Approved|merged) pull request [\w.-]+\/([\w.-]+)#(\d+)/i)
+  if (named) [status.number, status.repo] = [Number(named[2]), named[1]!]
+  if (verb === 'review') {
+    if (!/\s(?:--approve|-a)(?=\s|$)/.test(args)) return null
+    return { ...status, approved: true }
+  }
+  if (verb === 'merge') return /\bmerged pull request\b/i.test(output) ? { ...status, merged: true } : null
+  const numbers = new Set([...output.matchAll(/"number":\s*(\d+)/g)].map((m) => Number(m[1])))
+  if (numbers.size > 1) return null
+  if (status.number === null && numbers.size === 1) status.number = [...numbers][0]!
+  const decision = output.match(/"reviewDecision":\s*"(\w*)"/)?.[1] ??
+    (/reviewDecision/.test(args) ? bare.match(/^(APPROVED|CHANGES_REQUESTED|REVIEW_REQUIRED)$/)?.[1] : undefined)
+  if (decision) status.approved = decision === 'APPROVED'
+  const state = output.match(/"state":\s*"(OPEN|CLOSED|MERGED)"/)?.[1] ??
+    (/--jq[=\s]+["']?\.state\b|-q[=\s]+["']?\.state\b/.test(args) ? bare.match(/^(OPEN|CLOSED|MERGED)$/)?.[1] : undefined)
+  const mergedAt = output.match(/"mergedAt":\s*("[^"]+"|null)/)?.[1]
+  if (state) status.merged = state === 'MERGED'
+  else if (mergedAt) status.merged = mergedAt !== 'null'
+  return status.approved === undefined && status.merged === undefined ? null : status
+}
+
+// The PRs a finished shell call answers for. Several calls in one command
+// (`gh pr view 32 --json state; gh pr view 33 --json state`) are paired with
+// the JSON objects in the output, in order, only when there is one for each.
+export function prStatusesOf(tool: string, input: Record<string, unknown>, output: string): PrStatus[] {
+  if (tool !== 'Bash' && tool !== 'PowerShell') return []
+  const command = typeof input.command === 'string' ? input.command : ''
+  const calls = [...command.matchAll(PR_CALL)]
+  if (calls.length === 1) {
+    const one = prStatusOfCall(calls[0]!, output)
+    return one ? [one] : []
+  }
+  const chunks = jsonChunks(output)
+  if (calls.length < 2 || chunks.length !== calls.length) return []
+  return calls.flatMap((call, i) => prStatusOfCall(call, chunks[i]!) ?? [])
+}
+
+// Marks or unmarks the PRs a status names, and returns what changed. Only
+// PRs the session already has; with no number, its only one of that host.
+export function markPrs(board: Board, s: PrStatus, now: number): { pr: PrRec; word: string }[] {
+  let hits = board.prs.filter((p) => p.host === s.host && (s.number === null || p.number === s.number) &&
+    (s.repo === null || p.repo.toLowerCase() === s.repo.toLowerCase()))
+  if (s.number === null && hits.length !== 1) hits = []
+  const changed: { pr: PrRec; word: string }[] = []
+  for (const p of hits) {
+    for (const key of ['approved', 'merged'] as const) {
+      const to = s[key]
+      if (to === undefined || to === (p[key] !== undefined)) continue
+      if (to) p[key] = now
+      else delete p[key]
+      changed.push({ pr: p, word: to ? key : `no longer ${key}` })
+    }
+  }
+  return changed
 }
 
 // Adds PRs not seen yet and returns those.

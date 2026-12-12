@@ -114,7 +114,8 @@ def busy(now):
         'cache': {'at': now - 2 * MIN, 'ttl': '1h'},
         'crons': [{'id': 'c1', 'human': 'every 30 minutes', 'nextAt': now + 12 * MIN, 'recurring': True, 'prompt': 'check CI'}],
         'shells': [{'id': 'b1', 'summary': 'npm test --watch', 'since': now - 3 * MIN}],
-        'prs': [{'url': f'https://dev.azure.com/x/_git/r/pullrequest/{n}', 'repo': 'Mio.BI', 'number': n, 'host': 'ado'}
+        'prs': [{'url': f'https://dev.azure.com/x/_git/r/pullrequest/{n}', 'repo': 'Mio.BI', 'number': n, 'host': 'ado',
+                 **({'approved': now - 2 * MIN, 'merged': now - MIN} if n == 37457 else {'approved': now - MIN})}
                 for n in (37457, 37458)],
         'agents': [{'agentId': f'a{i}', 'type': t, 'status': st, 'description': t}
                    for i, (t, st) in enumerate([('general-purpose', 'idle'), ('wi-contract-review', 'done'),
