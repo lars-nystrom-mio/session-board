@@ -1,5 +1,5 @@
 import { describe, expect, mock, test } from 'claude-code/testing'
-import { STALE_BOARD_MS, removeScript, staleBoards, clip, clipLines, promptParts, promptLine, costDayOf, localDay, addMessage, crossSessionMessage, peerNotice, sendTarget, MAX_MESSAGES, boardStatus, progressOf, progressText, boardPlan, planWaiting, plannedWork, pruneShells, shellReported, shellToolDone, SHELL_MAX_MS, addPrs, adoOrgOf, cronFired, cronToolDone, nextCronMatch, pruneCrons, CRON_EXPIRY_MS, WAKEUP_ID, adoPrLink, adoPrLookupOf, adoPrShowArgv, adoRepoOf, cacheTtlOf, stepSeen, streamed, toolEndSeen, childLabel, deriveState, freshBoard, memoryOf, parseMachine, parseProbe, prLinksOf, prsOfTool, pushEvent, projectDirName, scansForPrs, sessionTitleOf, slashCommand, housekeepingCommand, summarize, toolLabel, trimAgents, workItemOf, skillTakesWorkItem, skillWorkItem, skillRulesOf, DEFAULT_SKILL_RULES, MAX_AGENTS, MAX_EVENTS, MEMORY_HISTORY, type ProcRec, ORCHESTRATOR_WAIT, waitsForOrchestrator, wtAttentionArgv, wtAttentionInput } from './lib'
+import { STALE_BOARD_MS, removeScript, staleBoards, clip, clipLines, promptParts, promptLine, costDayOf, localDay, addMessage, crossSessionMessage, peerNotice, sendTarget, MAX_MESSAGES, boardStatus, progressOf, progressText, boardPlan, planWaiting, plannedWork, pruneShells, shellReported, shellToolDone, SHELL_MAX_MS, addPrs, markPrs, prStatusesOf, adoOrgOf, cronFired, cronToolDone, nextCronMatch, pruneCrons, CRON_EXPIRY_MS, WAKEUP_ID, adoPrLink, adoPrLookupOf, adoPrShowArgv, adoRepoOf, cacheTtlOf, stepSeen, streamed, toolEndSeen, childLabel, deriveState, freshBoard, memoryOf, parseMachine, parseProbe, prLinksOf, prsOfTool, pushEvent, projectDirName, scansForPrs, sessionTitleOf, slashCommand, housekeepingCommand, summarize, toolLabel, trimAgents, workItemOf, skillTakesWorkItem, skillWorkItem, skillRulesOf, DEFAULT_SKILL_RULES, MAX_AGENTS, MAX_EVENTS, MEMORY_HISTORY, type ProcRec, ORCHESTRATOR_WAIT, waitsForOrchestrator, wtAttentionArgv, wtAttentionInput } from './lib'
 
 describe('summaries', () => {
   test('a tool call becomes one short line', async () => {
@@ -245,6 +245,12 @@ describe('pull requests', () => {
     // A PR body written in the same command mentions "pr list" in prose.
     expect(scansForPrs('Bash', { command: "cat > body.md <<'EOF'\nSkipped for `pr list`.\nEOF\ngh pr create --body-file body.md" })).toBe(true)
     expect(scansForPrs('Read', {})).toBe(false)
+    // Reading code or history: a URL there is in the text being read.
+    expect(scansForPrs('Bash', { command: 'rg -n "pull/1" hooks/board.test.ts' })).toBe(false)
+    expect(scansForPrs('Bash', { command: 'cd /c/x && git diff | head -50' })).toBe(false)
+    expect(scansForPrs('PowerShell', { command: 'Get-Content README.md | Select-String pull' })).toBe(false)
+    expect(scansForPrs('Bash', { command: 'git push -u origin feat/x && gh pr create --fill' })).toBe(true)
+    expect(scansForPrs('Bash', { command: 'git log -1 && ./scripts/open-pr.sh' })).toBe(true)
     const board = freshBoard('s1', '/x', 0)
     expect(addPrs(board, prLinksOf('https://github.com/a/b/pull/1'), 1).length).toBe(1)
     expect(addPrs(board, prLinksOf('https://github.com/A/B/pull/1/files'), 2)).toEqual([])
@@ -318,6 +324,84 @@ describe('pull requests by number', () => {
     // Output that names no PR leaves the lookup.
     expect(prsOfTool('Bash', command, '', vessel)).toEqual({ prs: [], lookup: { id: 36319, org } })
     expect(prsOfTool('Read', command, '', vessel).lookup).toBe(null)
+  })
+})
+
+describe('PR approval and merge from the session\'s own calls', () => {
+  const sh = (command: string) => ({ command })
+  const one = (command: string, output: string) => prStatusesOf('Bash', sh(command), output)[0] ?? null
+  const ado = (votes: number[], id = 36319, status = 'active') =>
+    JSON.stringify({ pullRequestId: id, status, mergeStatus: 'succeeded', reviewers: votes.map((vote) => ({ vote })) }, null, 2)
+
+  test('Azure DevOps votes and status', async () => {
+    expect(one('az repos pr show --id 36319', ado([10, 0]))).toEqual({ host: 'ado', number: 36319, repo: null, approved: true, merged: false })
+    expect(one('az repos pr show --id 36319', ado([5]))?.approved).toBe(true)
+    expect(one('az repos pr show --id 36319', ado([10, -10]))?.approved).toBe(false)
+    expect(one('az repos pr show --id 36319', ado([0]))?.approved).toBe(false)
+    expect(one('az repos pr show --id 36319', ado([], 36319, 'completed'))).toEqual({ host: 'ado', number: 36319, repo: null, merged: true })
+    expect(prStatusesOf('PowerShell', sh('az repos pr update --id 36319 --auto-complete true'), ado([10]))[0]?.approved).toBe(true)
+    expect(one('az repos pr set-vote --id 36319 --vote approve', '{ "vote": 10 }')).toEqual({ host: 'ado', number: 36319, repo: null, approved: true })
+    expect(one('az repos pr show --id 36319 --query "reviewers[].vote" -o tsv', '10\n0\n')?.approved).toBe(true)
+    expect(one('az repos pr show --id 36319 --query status -o tsv', 'completed\n')?.merged).toBe(true)
+    // The id can come from the output alone.
+    expect(one('az repos pr show --id=$id', ado([10]))?.number).toBe(36319)
+  })
+
+  test('no answer from output that says nothing, or names another PR', async () => {
+    expect(one('az repos pr show --id 36319 --query title -o tsv', 'Fix it')).toBe(null)
+    expect(one('az repos pr show --id 36319', ado([10], 1))).toBe(null)
+    expect(one('az repos pr list', ado([10]))).toBe(null)
+    expect(one('az repos pr create --title x', ado([10]))).toBe(null)
+    expect(prStatusesOf('Read', sh('az repos pr show --id 36319'), ado([10]))).toEqual([])
+  })
+
+  test('GitHub review decision, state, --approve and merge', async () => {
+    expect(one('gh pr view 12 --json reviewDecision', '{"reviewDecision":"APPROVED"}'))
+      .toEqual({ host: 'github', number: 12, repo: null, approved: true })
+    expect(one('gh pr view --json number,reviewDecision,state -R o/r', '{"number":12,"reviewDecision":"CHANGES_REQUESTED","state":"OPEN"}'))
+      .toEqual({ host: 'github', number: 12, repo: 'r', approved: false, merged: false })
+    expect(one('gh pr view https://github.com/o/r/pull/7 --json reviewDecision -q .reviewDecision', 'APPROVED\n'))
+      .toEqual({ host: 'github', number: 7, repo: 'r', approved: true })
+    expect(one('gh pr view 32 --json number,state,mergedAt', '{"mergedAt":"2026-12-12T18:29:45Z","number":32,"state":"MERGED"}')?.merged).toBe(true)
+    expect(one('gh pr view 32 --json mergedAt', '{"mergedAt":null}')?.merged).toBe(false)
+    expect(one('gh pr view 32 --json state --jq .state', 'MERGED')?.merged).toBe(true)
+    expect(one('gh pr view 12 --json reviewDecision', '{"reviewDecision":""}')).toBe(null)
+    expect(one('gh pr review --approve -b "looks good to me"', '✓ Approved pull request o/r#12'))
+      .toEqual({ host: 'github', number: 12, repo: 'r', approved: true })
+    expect(one('gh pr review 12 --comment -b "approve later"', '')).toBe(null)
+    expect(one('gh pr merge 32 --squash', '✓ Squashed and merged pull request o/claude-skills#32 (Fix)'))
+      .toEqual({ host: 'github', number: 32, repo: 'claude-skills', merged: true })
+    expect(one('gh pr merge 32 --auto --squash', '! Pull request o/r#32 will be automatically merged via squash when all requirements are met')).toBe(null)
+    expect(one('gh pr view 12', 'title: x\nstate: OPEN')).toBe(null)
+  })
+
+  test('several calls in one command pair with their JSON objects', async () => {
+    const two = prStatusesOf('Bash', sh('gh pr view 32 --json number,state; gh pr view 33 --json number,state'),
+      '{"number":32,"state":"MERGED","title":"a {brace} \\" quote"}\n{"number":33,"state":"OPEN"}\n')
+    expect(two.map((s) => [s.number, s.merged])).toEqual([[32, true], [33, false]])
+    // Not one object per call: nothing.
+    expect(prStatusesOf('Bash', sh('gh pr view 32 --json url --jq .url; gh pr view 33 --json url --jq .url'), 'https://x\nhttps://y')).toEqual([])
+    expect(prStatusesOf('Bash', sh('az repos pr show --id 1; az repos pr show --id 2'), ado([10], 1))).toEqual([])
+    expect(prStatusesOf('Bash', sh('az repos pr show --id 1; az repos pr show --id 2'), ado([10], 1) + ado([0], 2, 'completed'))
+      .map((s) => [s.number, s.approved, s.merged])).toEqual([[1, true, false], [2, false, true]])
+  })
+
+  test('marks only PRs the session has, and unmarks', async () => {
+    const board = freshBoard('s1', '/x', 0)
+    addPrs(board, prLinksOf('https://dev.azure.com/o/p/_git/R/pullrequest/36319 https://github.com/o/r/pull/12'), 1)
+    expect(markPrs(board, { host: 'ado', number: 1, repo: null, approved: true }, 2)).toEqual([])
+    expect(markPrs(board, { host: 'ado', number: 36319, repo: null, approved: true, merged: false }, 2).map((c) => c.word)).toEqual(['approved'])
+    expect(markPrs(board, { host: 'ado', number: 36319, repo: null, approved: true }, 3)).toEqual([])
+    expect(board.prs[0]?.approved).toBe(2)
+    expect(markPrs(board, { host: 'ado', number: 36319, repo: null, merged: true }, 4).map((c) => c.word)).toEqual(['merged'])
+    expect(board.prs[0]?.merged).toBe(4)
+    expect(markPrs(board, { host: 'github', number: null, repo: null, approved: true }, 4).map((c) => c.pr.number)).toEqual([12])
+    expect(markPrs(board, { host: 'github', number: 12, repo: 'other', approved: false }, 5)).toEqual([])
+    expect(markPrs(board, { host: 'ado', number: 36319, repo: null, approved: false }, 6).map((c) => c.word)).toEqual(['no longer approved'])
+    expect(board.prs[0]?.approved).toBe(undefined)
+    // With no number and two PRs of that host, nothing.
+    addPrs(board, prLinksOf('https://github.com/o/r/pull/13'), 7)
+    expect(markPrs(board, { host: 'github', number: null, repo: null, approved: false }, 8)).toEqual([])
   })
 })
 

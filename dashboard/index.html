@@ -387,6 +387,8 @@
   }
   .pr:hover { text-decoration: underline; }
   .pr-list a { color: var(--run); }
+  .approved { color: var(--ok); font-weight: 600; }
+  .merged { color: var(--bg-agent); font-weight: 600; }
   .meter { width: 44px; flex: none; height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
   .meter i { display: block; height: 100%; background: var(--muted); border-radius: 2px; transition: width .6s ease; }
   .meter.hot i { background: var(--warn); }
@@ -818,6 +820,7 @@ function defang(raw) {
   for (const k of ['startedAt', 'updatedAt', 'stateSince', 'turns']) b[k] ??= 0
   b.cwd ??= ''
   b.prs = b.prs.filter((p) => typeof p.url === 'string' && p.url.startsWith('https://'))
+  for (const p of b.prs) for (const k of ['approved', 'merged']) if (!Number.isFinite(p[k])) delete p[k]
   delete b.memory
   delete b.machine
   b.sandboxed = true
@@ -1372,7 +1375,7 @@ function lastActive(s, now) {
 }
 function noteActivity(s, now) {
   const sig = JSON.stringify([s.state, s.turns, s.tools.map((t) => t.id), s.events.length, s.events.at(-1)?.t,
-    s.agents.map((a) => [a.key, a.status, a.lastTool]), s.messages?.length, s.shells?.map((b) => b.id), s.prs?.length,
+    s.agents.map((a) => [a.key, a.status, a.lastTool]), s.messages?.length, s.shells?.map((b) => b.id), s.prs?.map((p) => [p.number, !!p.approved, !!p.merged]),
     s.lastStepAt, s.lastToolEnd])
   const was = seen.get(s.sessionId)
   if (was?.sig === sig) return
@@ -1451,6 +1454,8 @@ async function loadPhases() {
 }
 
 const prName = (p) => `${p.host === 'github' ? '#' : '!'}${p.number}`
+// A tile chip shows one ✓: purple once merged, else green when approved; its title says which.
+const prMarks = (p) => [p.approved && ' · approved', p.merged && ' · merged'].filter(Boolean).join('')
 
 const firstSentence = (p) => p.split(/(?<=[.?!])\s|\n/)[0].slice(0, 90)
 
@@ -1599,7 +1604,7 @@ function tileHtml(s) {
       <div class="f-transient">
         <div class="f-left">${msgBadgeHtml(s)}${shellsHtml(s)}${schedHtml(s)}${cacheHtml(s)}</div>
         ${s.prs?.length ? `<span class="prs">${[...s.prs].reverse().map((p) => `
-          <span class="pr" data-href="${esc(p.url)}" title="${esc(p.repo)} ${prName(p)}">PR ${prName(p)}</span>`).join('')}</span>` : ''}
+          <span class="pr" data-href="${esc(p.url)}" title="${esc(p.repo)} ${prName(p)}${prMarks(p)}">PR ${prName(p)}${p.merged ? ' <span class="merged">✓</span>' : p.approved ? ' <span class="approved">✓</span>' : ''}</span>`).join('')}</span>` : ''}
       </div>
     </div>`)
   return parts.join('')
@@ -2075,7 +2080,7 @@ function drawerHtml(s) {
 
   if (s.prs?.length) {
     out.push(`<h3>Pull requests</h3><dl class="kv pr-list">${[...s.prs].reverse().map((p) => `
-      <dt>${esc(prName(p))}</dt><dd><a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(p.repo)}</a> · ${clock(p.at)}</dd>`).join('')}</dl>`)
+      <dt>${esc(prName(p))}</dt><dd><a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(p.repo)}</a> · ${clock(p.at)}${p.approved ? ` · <span class="approved">✓ approved</span> ${clock(p.approved)}` : ''}${p.merged ? ` · <span class="merged">✓ merged</span> ${clock(p.merged)}` : ''}</dd>`).join('')}</dl>`)
   }
 
   const progress = progressText(s)

@@ -19,7 +19,14 @@ install it and how to serve the page. This file is for working on it.
   The probe also reads the PC's RAM and commit charge into `machine`; the page
   and the queue use the newest sample any session wrote.
   It runs `powershell.exe` a second time for `az repos pr show`, to look up
-  which repo a PR named only by number is in.
+  which repo a PR named only by number is in. It never asks whether a PR is
+  approved or merged: `prStatusesOf` reads that from the session's own
+  `az repos pr show/update/set-vote` and `gh pr view/review/merge` output
+  (several calls in one command only with one JSON object each), and
+  `markPrs` sets `approved` and `merged` on a PR the session already has.
+  A tile's PR shows a green ✓ when approved, a purple one when merged. Output
+  of commands that only read files (`onlyReads`: `rg`, `cat`, `git diff`, …)
+  is never scanned for PR links, since those are in the text being read.
   It also registers `board_queue` (deferred, read-only) for planning sessions.
   It reads `queue.json` and the status files through `$.fs`, not through the
   server, and `plannedWork` in `lib.ts` formats the answer. A session counts
