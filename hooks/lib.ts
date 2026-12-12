@@ -843,7 +843,10 @@ function prStatusOfCall(call: RegExpMatchArray, output: string): PrStatus | null
     if (!/\s(?:--approve|-a)(?=\s|$)/.test(args)) return null
     return { ...status, approved: true }
   }
-  if (verb === 'merge') return /\bmerged pull request\b/i.test(output) ? { ...status, merged: true } : null
+  // Without a terminal gh prints nothing on success, and a merge that can't
+  // happen now fails, so a finished `gh pr merge` is merged unless it was
+  // only set to merge later (`--auto`) or undone (`--disable-auto`).
+  if (verb === 'merge') return /\s--(?:auto|disable-auto)(?=[\s=]|$)/.test(args) && !/\bmerged pull request\b/i.test(output) ? null : { ...status, merged: true }
   const numbers = new Set([...output.matchAll(/"number":\s*(\d+)/g)].map((m) => Number(m[1])))
   if (numbers.size > 1) return null
   if (status.number === null && numbers.size === 1) status.number = [...numbers][0]!
