@@ -445,6 +445,13 @@
     border-radius: 6px; padding: 4px 10px; cursor: pointer; color: var(--muted);
   }
   .copy:hover { color: var(--text); border-color: var(--muted); }
+  .copy-icon {
+    vertical-align: -2px; margin-left: 6px; padding: 1px 3px; background: none; border: 1px solid transparent;
+    border-radius: 4px; cursor: pointer; color: var(--faint); line-height: 0;
+  }
+  .copy-icon svg { fill: none; stroke: currentColor; stroke-width: 1.4; }
+  .copy-icon:hover { color: var(--text); border-color: var(--line); }
+  .copy-icon.copied { color: var(--ok); border-color: currentColor; }
   table.ag { width: 100%; border-collapse: collapse; font-size: 12px; }
   table.ag td { border-top: 1px solid var(--line); padding: 6px 8px 6px 0; vertical-align: top; }
   table.ag .ty { font-family: var(--mono); white-space: nowrap; }
@@ -2037,7 +2044,7 @@ function drawerHtml(s) {
     ${s.context?.percent != null ? `<dt>context</dt><dd>${Math.round(s.context.percent)}% of ${Math.round(s.context.window / 1000)}k</dd>` : ''}
     ${s.costUsd != null ? `<dt>cost</dt><dd>$${s.costUsd.toFixed(2)}</dd>` : ''}
     ${s.cache ? `<dt>prompt cache</dt><dd>${cacheDrawerText(s)}</dd>` : ''}
-    <dt>session id</dt><dd>${esc(s.sessionId)}</dd>
+    <dt>session id</dt><dd>${esc(s.sessionId)}<button class="copy-icon" data-copy="${esc(s.sessionId)}" data-icon title="copy session id" aria-label="copy session id"><svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5v-2a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2"/></svg></button></dd>
   </dl>
   ${s.sandboxed
     ? '<p class="note">Runs in a sandbox: resume it there, not on this PC.</p>'
@@ -2142,7 +2149,16 @@ function closeDrawer() {
 document.addEventListener('click', async (e) => {
   const copy = e.target.closest('[data-copy]')
   if (copy) {
-    try { await navigator.clipboard.writeText(copy.dataset.copy); copy.textContent = 'copied' } catch { copy.textContent = copy.dataset.copy }
+    // An icon keeps its look: it turns green and says so in its title for a moment.
+    const icon = 'icon' in copy.dataset
+    try {
+      await navigator.clipboard.writeText(copy.dataset.copy)
+      if (!icon) copy.textContent = 'copied'
+      else { copy.classList.add('copied'); copy.title = 'copied'; setTimeout(() => { copy.classList.remove('copied'); copy.title = 'copy session id' }, 1500) }
+    } catch {
+      if (!icon) copy.textContent = copy.dataset.copy
+      else copy.title = 'copy failed: select the id instead'
+    }
     return
   }
   // A PR link on a tile: the tile is a button, so it can't hold a real <a>.
