@@ -75,6 +75,13 @@ install it and how to serve the page. This file is for working on it.
   nor for a quiet stall counted from that sight (`blind` in `seen`), which may
   have begun before the page loaded.
   Sandboxed files never notify.
+  Below the tiles, **Ended or gone** lists the last 7 days (`HIDE_AFTER_MS`)
+  under day headers (`pastRowsHtml`): each row shows the tab title and the
+  prompts the person typed, oldest first (`typedPrompts`: no envelopes, no
+  bare slash command, so a closing `/log-session` doesn't hide the topic). A
+  leading … means `events` hit `MAX_EVENTS` and early prompts may be gone. A
+  delivery run (`isDelivery`: work item and skill, or a `dlv-<id>` tab) gets one
+  quiet line.
   Text pasted into a prompt arrives in `<pasted_content id="…">` markup. The
   hooks store `prompt` with its line breaks (`clipLines`, 600 characters, so
   a paste can lose its closing tag) and log the timeline's prompt event as

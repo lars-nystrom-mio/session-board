@@ -405,15 +405,33 @@
   details.past summary::before { content: "▸ "; color: var(--faint); }
   details.past[open] summary::before { content: "▾ "; }
   .rows { margin-top: 10px; display: grid; gap: 4px; }
-  .row {
-    display: grid; grid-template-columns: 160px 1fr auto; gap: 14px; align-items: baseline; width: 100%;
-    text-align: left; background: none; border: 0; border-radius: 6px; padding: 6px 8px; cursor: pointer;
-    font-size: 12.5px; color: var(--muted);
+  .rows .day {
+    margin: 18px 8px 4px; padding-bottom: 4px; border-bottom: 1px solid var(--line);
+    font-family: var(--mono); font-size: 11px; color: var(--faint);
   }
-  .row:hover { background: var(--card); color: var(--text); }
-  .row .p { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text); }
-  .row .x { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .row .w { font-family: var(--mono); font-size: 11px; color: var(--faint); white-space: nowrap; }
+  .rows .day:first-child { margin-top: 10px; }
+  .row {
+    display: grid; grid-template-columns: 5ch minmax(0, 18ch) minmax(0, 1fr) auto; gap: 16px; align-items: baseline; width: 100%;
+    text-align: left; background: none; border: 0; border-radius: 6px; padding: 7px 8px; cursor: pointer;
+    font: inherit; font-size: 12.5px; color: var(--muted);
+  }
+  .row:hover { background: var(--card); }
+  .row:focus-visible { outline: 2px solid var(--run); outline-offset: -2px; }
+  .row .w { font-family: var(--mono); font-size: 11px; color: var(--faint); font-variant-numeric: tabular-nums; }
+  .row .p { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row .m { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .row .tt, .row .x { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row .tt { color: var(--text); font-size: 13.5px; font-weight: 500; }
+  .row .tt .sk { font-family: var(--mono); font-size: 12px; font-weight: 400; color: var(--muted); }
+  .row .tt .none { color: var(--faint); font-weight: 400; }
+  .row .x .pp i { font-style: normal; color: var(--faint); }
+  .row .x .sep { font-style: normal; color: var(--faint); margin: 0 8px; }
+  .row .x .sep:first-child { margin-left: 0; }
+  .row .g { font-family: var(--mono); font-size: 11px; color: var(--faint); white-space: nowrap; }
+  /* A delivery run: one quiet line, the prompts after the work item. */
+  .row.dlv .m { flex-direction: row; align-items: baseline; gap: 14px; }
+  .row.dlv .tt { flex: none; max-width: 50%; color: var(--muted); font-size: 12.5px; font-weight: 400; }
+  .row.dlv .x { color: var(--faint); }
 
   /* Drawer */
   .scrim { position: fixed; inset: 0; background: var(--scrim); opacity: 0; pointer-events: none; transition: opacity .2s; }
@@ -560,8 +578,8 @@
     .grid { grid-template-columns: minmax(0, 1fr); }
     .q { grid-template-columns: 64px minmax(0, 1fr) auto; }
     .q .wi, .q .x { display: none; }
-    .row { grid-template-columns: 1fr auto; }
-    .row .x { display: none; }
+    .row { grid-template-columns: 5ch minmax(0, 1fr) auto; gap: 12px; }
+    .row .p { display: none; }
     .ram .bar { width: 96px; }
     .mrow { grid-template-columns: 56px minmax(0, 1fr) auto; }
     .mrow .share { display: none; }
@@ -730,9 +748,10 @@
 const POLL_MS = 2000
 const HIDDEN_POLL_MS = 15_000    // tab not visible: only the title, favicon and notifications update
 const STALE_MS = 20_000          // no heartbeat for this long: the session is gone
-const HIDE_AFTER_MS = 24 * 3600_000
+const HIDE_AFTER_MS = 7 * 24 * 3600_000  // ended or gone this long ago: off the list (the hooks delete files after a week)
+const QUIET_AFTER_MS = 24 * 3600_000     // no heartbeat for a day: refetch it rarely
 const RECHECK_STALE_MS = 30_000  // how often to refetch a session without heartbeat
-const RECHECK_GONE_MS = 5 * 60_000  // ...and one hidden for being older than HIDE_AFTER_MS
+const RECHECK_GONE_MS = 5 * 60_000  // ...and one quiet for longer than QUIET_AFTER_MS
 
 // Phases by subagent type, newest running agent first, then by running skill.
 // Your own rules go in phases.json next to this page and are tried first:
@@ -848,7 +867,7 @@ async function loadFolder(dir) {
       const board = JSON.parse(await fetchText(dir + encodeURIComponent(f.slice(dir.length))))
       const age = Date.now() - board.updatedAt
       if (board.state === 'ended') endedCache.set(f, board)
-      else if (age > HIDE_AFTER_MS) quietCache.set(f, { board, until: Date.now() + RECHECK_GONE_MS })
+      else if (age > QUIET_AFTER_MS) quietCache.set(f, { board, until: Date.now() + RECHECK_GONE_MS })
       else if (age > STALE_MS) quietCache.set(f, { board, until: Date.now() + RECHECK_STALE_MS })
       else quietCache.delete(f)
       return board
@@ -1958,17 +1977,66 @@ function render() {
   // Ended & stale
   past.sort((a, b) => b.updatedAt - a.updatedAt)
   $('past').hidden = !past.length
-  $('past-summary').textContent = `Ended or gone (${past.length}, last 24h)`
-  const rows = past.map((s) => `
-    <button class="row" data-session="${esc(s.sessionId)}">
-      <span class="p">${esc(projectOf(s))}${s.workItem ? ` · #${esc(s.workItem)}` : ''}${s.tabTitle ? ` · ${esc(s.tabTitle)}` : ''}</span>
-      <span class="x">${esc(s.skill ? '/' + s.skill.name : promptLine(s.prompt))}</span>
-      <span class="w">${s.state === 'ended' ? `ended ${clock(s.updatedAt)}` : `no heartbeat since ${clock(s.updatedAt)}`}</span>
-    </button>`).join('')
+  $('past-summary').textContent = `Ended or gone (${past.length}, last 7 days)`
+  const rows = pastRowsHtml(past)
   if ($('rows').dataset.html !== rows) { $('rows').innerHTML = rows; $('rows').dataset.html = rows }
 
   if (openId) renderDrawer()
   tick()
+}
+
+// ---- Ended or gone ---------------------------------------------------------
+// A row says what the whole session was about: its title, then the prompts the
+// person typed, oldest first. The status file keeps the last MAX_EVENTS events,
+// so a long session's first prompts may be gone; a leading … says so.
+const MAX_EVENTS = 80             // as in lib.ts
+function typedPrompts(s) {
+  const out = []
+  for (const e of s.events) {
+    if (e.kind !== 'prompt' || parseEnvelope(e.text)) continue
+    const line = promptLine(e.text).trim()
+    if (!line || /^\/[\w:-]+$/.test(line)) continue   // a bare slash command says nothing about the topic
+    const last = out.at(-1)
+    if (last && last.text === line) last.n++         // a job firing the same prompt again
+    else out.push({ text: line, n: 1 })
+  }
+  if (!out.length && s.prompt && !parseEnvelope(s.prompt)) out.push({ text: promptLine(s.prompt), n: 1 })
+  return out
+}
+// A delivery run: a work item with a skill, or a tab the delivery skills name dlv-<id>.
+const isDelivery = (s) => !!(s.workItem && s.skill) || /^dlv-\d+$/.test(s.tabTitle ?? '')
+function dayLabel(t) {
+  const day = localDay(t), now = Date.now()
+  if (day === localDay(now)) return 'Today'
+  if (day === localDay(now - 86400_000)) return 'Yesterday'
+  return new Date(t).toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'short' })
+}
+function pastRowsHtml(past) {
+  let day = null
+  return past.map((s) => {
+    const label = dayLabel(s.updatedAt)
+    const head = label !== day ? `<div class="day">${esc(label)}</div>` : ''
+    day = label
+    const prompts = typedPrompts(s)
+    const cut = s.events.length >= MAX_EVENTS
+    const trail = prompts.map((p) => `<span class="pp">${esc(p.text)}${p.n > 1 ? ` <i>×${p.n}</i>` : ''}</span>`).join('<i class="sep">›</i>')
+    const delivery = isDelivery(s)
+    const title = s.tabTitle && !(delivery && /^dlv-\d+$/.test(s.tabTitle)) ? esc(s.tabTitle)
+      : delivery && s.workItem ? `#${esc(s.workItem)}${s.skill ? ` <span class="sk">/${esc(s.skill.name)}</span>` : ''}`
+      : delivery ? `${esc(s.tabTitle)}${s.skill ? ` <span class="sk">/${esc(s.skill.name)}</span>` : ''}`
+      : s.skill ? `<span class="sk">/${esc(s.skill.name)}</span>`
+      : prompts.length ? esc(firstSentence(prompts[0].text))
+      : '<span class="none">Nothing typed</span>'
+    const gone = s.state !== 'ended'
+    const tip = `${projectOf(s)}${s.tabTitle ? ' · ' + s.tabTitle : ''}\n${gone ? 'no heartbeat since' : 'ended'} ${clock(s.updatedAt)}`
+    return `${head}
+    <button class="row${delivery ? ' dlv' : ''}${gone ? ' gone' : ''}" data-session="${esc(s.sessionId)}" title="${esc(tip)}">
+      <span class="w">${esc(clock(s.updatedAt).slice(0, 5))}</span>
+      <span class="p">${esc(projectOf(s))}</span>
+      <span class="m"><span class="tt">${title}</span>${trail ? `<span class="x">${cut && prompts.length ? '<i class="sep">…</i>' : ''}${trail}</span>` : ''}</span>
+      <span class="g">${gone ? 'no heartbeat' : ''}</span>
+    </button>`
+  }).join('')
 }
 
 // Favicon: a 2x2 board of tiles, so the tab is easy to find. When a session needs

@@ -125,6 +125,28 @@ def busy(now):
     return b
 
 
+E1 = 'e1e1e1e1-0000-4000-8000-0000000000e1'  # ended, typed prompts, closed with /log-session
+E2 = 'e2e2e2e2-0000-4000-8000-0000000000e2'  # ended delivery run
+E3 = 'e3e3e3e3-0000-4000-8000-0000000000e3'  # no heartbeat for two hours
+
+
+def past(now):
+    """Ended and gone sessions for the list below the tiles."""
+    talk = board(E1, 'C:\\Workspace\\Mio.Nyce', 'ended', 'Packaging levels in WMS', now=now, events=[
+        {'t': now - 50 * MIN, 'kind': 'prompt', 'text': 'Notes from the meeting. Thoughts?'},
+        {'t': now - 40 * MIN, 'kind': 'tool', 'text': 'Read · notes.md'},
+        {'t': now - 30 * MIN, 'kind': 'prompt', 'text': envelope('other-1a', '1a', 'not typed by anyone')},
+        {'t': now - 20 * MIN, 'kind': 'prompt', 'text': 'Write the query for me'},
+        {'t': now - 10 * MIN, 'kind': 'prompt', 'text': '/log-session'}])
+    talk.update(updatedAt=now - 9 * MIN, skill={'name': 'log-session', 'args': '', 'at': now - 10 * MIN}, prompt='/log-session')
+    run = board(E2, 'C:\\Workspace\\Mio.M3.Sales', 'ended', 'dlv-32138', now=now, events=[
+        {'t': now - 30 * MIN, 'kind': 'prompt', 'text': 'PR 39178 approved'}])
+    run.update(updatedAt=now - 8 * MIN, workItem='32138', skill={'name': 'work-item-delivery', 'args': '32138', 'at': now - 60 * MIN})
+    gone = board(E3, 'C:\\Workspace\\SalesLogs', 'idle', 'Checkout release watch', now=now)
+    gone.update(updatedAt=now - 120 * MIN)
+    return [talk, run, gone]
+
+
 def board(sid, cwd, state='idle', title=None, messages=(), events=(), now=0):
     return {
         'v': 1, 'sessionId': sid, 'interactive': True, 'cwd': cwd, 'project': cwd.split('\\')[-1], 'repo': None,
@@ -160,6 +182,7 @@ def write_boards(root: Path):
         busy(now),
         *plans(now)[0],
         *stalls(now),
+        *past(now),
     ]
     # Today's totals: what each spent since its day baseline. See test_today_strip.
     today = write_boards.day = time.strftime('%Y-%m-%d')
@@ -242,6 +265,20 @@ class MessagesView(unittest.TestCase):
     def settled(self):
         # The drawer slides in; a click mid-slide lands outside the viewport.
         self.page.wait_for_function("getComputedStyle(document.querySelector('.drawer')).transform === 'none'")
+
+    def test_ended_rows_say_what_the_session_was_about(self):
+        self.page.evaluate("document.getElementById('past').open = true")
+        self.assertEqual(self.page.locator('#rows .day').first.inner_text(), 'Today')
+        talk = self.page.locator(f'.row[data-session="{E1}"]')
+        self.assertEqual(talk.locator('.tt').inner_text(), 'Packaging levels in WMS')
+        # The typed prompts, oldest first: no envelope, no bare slash command.
+        self.assertEqual(talk.locator('.x .pp').all_inner_texts(), ['Notes from the meeting. Thoughts?', 'Write the query for me'])
+        run = self.page.locator(f'.row[data-session="{E2}"]')
+        self.assertIn('dlv', run.get_attribute('class'))
+        self.assertEqual(run.locator('.tt').inner_text(), '#32138 /work-item-delivery')
+        gone = self.page.locator(f'.row[data-session="{E3}"]')
+        self.assertEqual(gone.locator('.g').inner_text(), 'no heartbeat')
+        self.assertEqual(talk.locator('.g').inner_text(), '')
 
     def test_header_and_badges_count_messages(self):
         # A probe and its reply count once each, though both files record them.
