@@ -114,7 +114,8 @@ def busy(now):
         'cache': {'at': now - 2 * MIN, 'ttl': '1h'},
         'crons': [{'id': 'c1', 'human': 'every 30 minutes', 'nextAt': now + 12 * MIN, 'recurring': True, 'prompt': 'check CI'}],
         'shells': [{'id': 'b1', 'summary': 'npm test --watch', 'since': now - 3 * MIN}],
-        'prs': [{'url': f'https://dev.azure.com/x/_git/r/pullrequest/{n}', 'repo': 'Mio.BI', 'number': n, 'host': 'ado'}
+        'prs': [{'url': f'https://dev.azure.com/x/_git/r/pullrequest/{n}', 'repo': 'Mio.BI', 'number': n, 'host': 'ado',
+                 **({'approved': now - 2 * MIN, 'merged': now - MIN} if n == 37457 else {'approved': now - MIN})}
                 for n in (37457, 37458)],
         'agents': [{'agentId': f'a{i}', 'type': t, 'status': st, 'description': t}
                    for i, (t, st) in enumerate([('general-purpose', 'idle'), ('wi-contract-review', 'done'),
@@ -122,6 +123,28 @@ def busy(now):
         'events': [{'t': now - (9 - i) * MIN, 'kind': 'tool', 'text': f'Bash · git push origin story/3039{i}'} for i in range(4)],
     })
     return b
+
+
+E1 = 'e1e1e1e1-0000-4000-8000-0000000000e1'  # ended, typed prompts, closed with /log-session
+E2 = 'e2e2e2e2-0000-4000-8000-0000000000e2'  # ended delivery run
+E3 = 'e3e3e3e3-0000-4000-8000-0000000000e3'  # no heartbeat for two hours
+
+
+def past(now):
+    """Ended and gone sessions for the list below the tiles."""
+    talk = board(E1, 'C:\\Workspace\\Mio.Nyce', 'ended', 'Packaging levels in WMS', now=now, events=[
+        {'t': now - 50 * MIN, 'kind': 'prompt', 'text': 'Notes from the meeting. Thoughts?'},
+        {'t': now - 40 * MIN, 'kind': 'tool', 'text': 'Read · notes.md'},
+        {'t': now - 30 * MIN, 'kind': 'prompt', 'text': envelope('other-1a', '1a', 'not typed by anyone')},
+        {'t': now - 20 * MIN, 'kind': 'prompt', 'text': 'Write the query for me'},
+        {'t': now - 10 * MIN, 'kind': 'prompt', 'text': '/log-session'}])
+    talk.update(updatedAt=now - 9 * MIN, skill={'name': 'log-session', 'args': '', 'at': now - 10 * MIN}, prompt='/log-session')
+    run = board(E2, 'C:\\Workspace\\Mio.M3.Sales', 'ended', 'dlv-32138', now=now, events=[
+        {'t': now - 30 * MIN, 'kind': 'prompt', 'text': 'PR 39178 approved'}])
+    run.update(updatedAt=now - 8 * MIN, workItem='32138', skill={'name': 'work-item-delivery', 'args': '32138', 'at': now - 60 * MIN})
+    gone = board(E3, 'C:\\Workspace\\SalesLogs', 'idle', 'Checkout release watch', now=now)
+    gone.update(updatedAt=now - 120 * MIN)
+    return [talk, run, gone]
 
 
 def board(sid, cwd, state='idle', title=None, messages=(), events=(), now=0):
@@ -159,6 +182,7 @@ def write_boards(root: Path):
         busy(now),
         *plans(now)[0],
         *stalls(now),
+        *past(now),
     ]
     # Today's totals: what each spent since its day baseline. See test_today_strip.
     today = write_boards.day = time.strftime('%Y-%m-%d')
@@ -242,6 +266,20 @@ class MessagesView(unittest.TestCase):
         # The drawer slides in; a click mid-slide lands outside the viewport.
         self.page.wait_for_function("getComputedStyle(document.querySelector('.drawer')).transform === 'none'")
 
+    def test_ended_rows_say_what_the_session_was_about(self):
+        self.page.evaluate("document.getElementById('past').open = true")
+        self.assertEqual(self.page.locator('#rows .day').first.inner_text(), 'Today')
+        talk = self.page.locator(f'.row[data-session="{E1}"]')
+        self.assertEqual(talk.locator('.tt').inner_text(), 'Packaging levels in WMS')
+        # The typed prompts, oldest first: no envelope, no bare slash command.
+        self.assertEqual(talk.locator('.x .pp').all_inner_texts(), ['Notes from the meeting. Thoughts?', 'Write the query for me'])
+        run = self.page.locator(f'.row[data-session="{E2}"]')
+        self.assertIn('dlv', run.get_attribute('class'))
+        self.assertEqual(run.locator('.tt').inner_text(), '#32138 /work-item-delivery')
+        gone = self.page.locator(f'.row[data-session="{E3}"]')
+        self.assertEqual(gone.locator('.g').inner_text(), 'no heartbeat')
+        self.assertEqual(talk.locator('.g').inner_text(), '')
+
     def test_header_and_badges_count_messages(self):
         # A probe and its reply count once each, though both files record them.
         self.assertEqual(self.page.locator('#msgs').inner_text().strip(), '✉ 8 messages')
@@ -308,6 +346,17 @@ class MessagesView(unittest.TestCase):
         rows = self.page.locator('#d-body .mmsg')
         self.assertEqual(rows.count(), 2)
         self.assertIn('Probe reply', rows.first.inner_text())
+
+    def test_the_session_id_copies_from_its_icon(self):
+        self.page.context.grant_permissions(['clipboard-read', 'clipboard-write'])
+        self.tile(B).click()
+        self.settled()
+        icon = self.page.locator(f'#d-body .copy-icon[data-copy="{B}"]')
+        self.assertEqual(icon.get_attribute('title'), 'copy session id')
+        icon.click()
+        self.assertEqual(self.page.evaluate('navigator.clipboard.readText()'), B)
+        self.assertIn('copied', icon.get_attribute('class'))
+        self.assertEqual(icon.locator('svg').count(), 1)  # the icon stays, no text replaces it
 
     def test_a_plan_shows_above_its_orchestrator_with_each_items_session(self):
         plan = self.page.locator('.plan', has=self.page.locator('.p-by', has_text='orchestrate 24190'))

@@ -387,6 +387,8 @@
   }
   .pr:hover { text-decoration: underline; }
   .pr-list a { color: var(--run); }
+  .approved { color: var(--ok); font-weight: 600; }
+  .merged { color: var(--bg-agent); font-weight: 600; }
   .meter { width: 44px; flex: none; height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
   .meter i { display: block; height: 100%; background: var(--muted); border-radius: 2px; transition: width .6s ease; }
   .meter.hot i { background: var(--warn); }
@@ -403,15 +405,33 @@
   details.past summary::before { content: "▸ "; color: var(--faint); }
   details.past[open] summary::before { content: "▾ "; }
   .rows { margin-top: 10px; display: grid; gap: 4px; }
-  .row {
-    display: grid; grid-template-columns: 160px 1fr auto; gap: 14px; align-items: baseline; width: 100%;
-    text-align: left; background: none; border: 0; border-radius: 6px; padding: 6px 8px; cursor: pointer;
-    font-size: 12.5px; color: var(--muted);
+  .rows .day {
+    margin: 18px 8px 4px; padding-bottom: 4px; border-bottom: 1px solid var(--line);
+    font-family: var(--mono); font-size: 11px; color: var(--faint);
   }
-  .row:hover { background: var(--card); color: var(--text); }
-  .row .p { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text); }
-  .row .x { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .row .w { font-family: var(--mono); font-size: 11px; color: var(--faint); white-space: nowrap; }
+  .rows .day:first-child { margin-top: 10px; }
+  .row {
+    display: grid; grid-template-columns: 5ch minmax(0, 18ch) minmax(0, 1fr) auto; gap: 16px; align-items: baseline; width: 100%;
+    text-align: left; background: none; border: 0; border-radius: 6px; padding: 7px 8px; cursor: pointer;
+    font: inherit; font-size: 12.5px; color: var(--muted);
+  }
+  .row:hover { background: var(--card); }
+  .row:focus-visible { outline: 2px solid var(--run); outline-offset: -2px; }
+  .row .w { font-family: var(--mono); font-size: 11px; color: var(--faint); font-variant-numeric: tabular-nums; }
+  .row .p { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row .m { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .row .tt, .row .x { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row .tt { color: var(--text); font-size: 13.5px; font-weight: 500; }
+  .row .tt .sk { font-family: var(--mono); font-size: 12px; font-weight: 400; color: var(--muted); }
+  .row .tt .none { color: var(--faint); font-weight: 400; }
+  .row .x .pp i { font-style: normal; color: var(--faint); }
+  .row .x .sep { font-style: normal; color: var(--faint); margin: 0 8px; }
+  .row .x .sep:first-child { margin-left: 0; }
+  .row .g { font-family: var(--mono); font-size: 11px; color: var(--faint); white-space: nowrap; }
+  /* A delivery run: one quiet line, the prompts after the work item. */
+  .row.dlv .m { flex-direction: row; align-items: baseline; gap: 14px; }
+  .row.dlv .tt { flex: none; max-width: 50%; color: var(--muted); font-size: 12.5px; font-weight: 400; }
+  .row.dlv .x { color: var(--faint); }
 
   /* Drawer */
   .scrim { position: fixed; inset: 0; background: var(--scrim); opacity: 0; pointer-events: none; transition: opacity .2s; }
@@ -445,6 +465,13 @@
     border-radius: 6px; padding: 4px 10px; cursor: pointer; color: var(--muted);
   }
   .copy:hover { color: var(--text); border-color: var(--muted); }
+  .copy-icon {
+    vertical-align: -2px; margin-left: 6px; padding: 1px 3px; background: none; border: 1px solid transparent;
+    border-radius: 4px; cursor: pointer; color: var(--faint); line-height: 0;
+  }
+  .copy-icon svg { fill: none; stroke: currentColor; stroke-width: 1.4; }
+  .copy-icon:hover { color: var(--text); border-color: var(--line); }
+  .copy-icon.copied { color: var(--ok); border-color: currentColor; }
   table.ag { width: 100%; border-collapse: collapse; font-size: 12px; }
   table.ag td { border-top: 1px solid var(--line); padding: 6px 8px 6px 0; vertical-align: top; }
   table.ag .ty { font-family: var(--mono); white-space: nowrap; }
@@ -551,8 +578,8 @@
     .grid { grid-template-columns: minmax(0, 1fr); }
     .q { grid-template-columns: 64px minmax(0, 1fr) auto; }
     .q .wi, .q .x { display: none; }
-    .row { grid-template-columns: 1fr auto; }
-    .row .x { display: none; }
+    .row { grid-template-columns: 5ch minmax(0, 1fr) auto; gap: 12px; }
+    .row .p { display: none; }
     .ram .bar { width: 96px; }
     .mrow { grid-template-columns: 56px minmax(0, 1fr) auto; }
     .mrow .share { display: none; }
@@ -721,9 +748,10 @@
 const POLL_MS = 2000
 const HIDDEN_POLL_MS = 15_000    // tab not visible: only the title, favicon and notifications update
 const STALE_MS = 20_000          // no heartbeat for this long: the session is gone
-const HIDE_AFTER_MS = 24 * 3600_000
+const HIDE_AFTER_MS = 7 * 24 * 3600_000  // ended or gone this long ago: off the list (the hooks delete files after a week)
+const QUIET_AFTER_MS = 24 * 3600_000     // no heartbeat for a day: refetch it rarely
 const RECHECK_STALE_MS = 30_000  // how often to refetch a session without heartbeat
-const RECHECK_GONE_MS = 5 * 60_000  // ...and one hidden for being older than HIDE_AFTER_MS
+const RECHECK_GONE_MS = 5 * 60_000  // ...and one quiet for longer than QUIET_AFTER_MS
 
 // Phases by subagent type, newest running agent first, then by running skill.
 // Your own rules go in phases.json next to this page and are tried first:
@@ -811,6 +839,7 @@ function defang(raw) {
   for (const k of ['startedAt', 'updatedAt', 'stateSince', 'turns']) b[k] ??= 0
   b.cwd ??= ''
   b.prs = b.prs.filter((p) => typeof p.url === 'string' && p.url.startsWith('https://'))
+  for (const p of b.prs) for (const k of ['approved', 'merged']) if (!Number.isFinite(p[k])) delete p[k]
   delete b.memory
   delete b.machine
   b.sandboxed = true
@@ -838,7 +867,7 @@ async function loadFolder(dir) {
       const board = JSON.parse(await fetchText(dir + encodeURIComponent(f.slice(dir.length))))
       const age = Date.now() - board.updatedAt
       if (board.state === 'ended') endedCache.set(f, board)
-      else if (age > HIDE_AFTER_MS) quietCache.set(f, { board, until: Date.now() + RECHECK_GONE_MS })
+      else if (age > QUIET_AFTER_MS) quietCache.set(f, { board, until: Date.now() + RECHECK_GONE_MS })
       else if (age > STALE_MS) quietCache.set(f, { board, until: Date.now() + RECHECK_STALE_MS })
       else quietCache.delete(f)
       return board
@@ -1371,7 +1400,7 @@ function lastActive(s, now) {
 }
 function noteActivity(s, now) {
   const sig = JSON.stringify([s.state, s.turns, s.tools.map((t) => t.id), s.events.length, s.events.at(-1)?.t,
-    s.agents.map((a) => [a.key, a.status, a.lastTool]), s.messages?.length, s.shells?.map((b) => b.id), s.prs?.length,
+    s.agents.map((a) => [a.key, a.status, a.lastTool]), s.messages?.length, s.shells?.map((b) => b.id), s.prs?.map((p) => [p.number, !!p.approved, !!p.merged]),
     s.lastStepAt, s.lastToolEnd])
   const was = seen.get(s.sessionId)
   if (was?.sig === sig) return
@@ -1450,6 +1479,8 @@ async function loadPhases() {
 }
 
 const prName = (p) => `${p.host === 'github' ? '#' : '!'}${p.number}`
+// A tile chip shows one ✓: purple once merged, else green when approved; its title says which.
+const prMarks = (p) => [p.approved && ' · approved', p.merged && ' · merged'].filter(Boolean).join('')
 
 const firstSentence = (p) => p.split(/(?<=[.?!])\s|\n/)[0].slice(0, 90)
 
@@ -1598,7 +1629,7 @@ function tileHtml(s) {
       <div class="f-transient">
         <div class="f-left">${msgBadgeHtml(s)}${shellsHtml(s)}${schedHtml(s)}${cacheHtml(s)}</div>
         ${s.prs?.length ? `<span class="prs">${[...s.prs].reverse().map((p) => `
-          <span class="pr" data-href="${esc(p.url)}" title="${esc(p.repo)} ${prName(p)}">PR ${prName(p)}</span>`).join('')}</span>` : ''}
+          <span class="pr" data-href="${esc(p.url)}" title="${esc(p.repo)} ${prName(p)}${prMarks(p)}">PR ${prName(p)}${p.merged ? ' <span class="merged">✓</span>' : p.approved ? ' <span class="approved">✓</span>' : ''}</span>`).join('')}</span>` : ''}
       </div>
     </div>`)
   return parts.join('')
@@ -1952,17 +1983,66 @@ function render() {
   // Ended & stale
   past.sort((a, b) => b.updatedAt - a.updatedAt)
   $('past').hidden = !past.length
-  $('past-summary').textContent = `Ended or gone (${past.length}, last 24h)`
-  const rows = past.map((s) => `
-    <button class="row" data-session="${esc(s.sessionId)}">
-      <span class="p">${esc(projectOf(s))}${s.workItem ? ` · #${esc(s.workItem)}` : ''}${s.tabTitle ? ` · ${esc(s.tabTitle)}` : ''}</span>
-      <span class="x">${esc(s.skill ? '/' + s.skill.name : promptLine(s.prompt))}</span>
-      <span class="w">${s.state === 'ended' ? `ended ${clock(s.updatedAt)}` : `no heartbeat since ${clock(s.updatedAt)}`}</span>
-    </button>`).join('')
+  $('past-summary').textContent = `Ended or gone (${past.length}, last 7 days)`
+  const rows = pastRowsHtml(past)
   if ($('rows').dataset.html !== rows) { $('rows').innerHTML = rows; $('rows').dataset.html = rows }
 
   if (openId) renderDrawer()
   tick()
+}
+
+// ---- Ended or gone ---------------------------------------------------------
+// A row says what the whole session was about: its title, then the prompts the
+// person typed, oldest first. The status file keeps the last MAX_EVENTS events,
+// so a long session's first prompts may be gone; a leading … says so.
+const MAX_EVENTS = 80             // as in lib.ts
+function typedPrompts(s) {
+  const out = []
+  for (const e of s.events) {
+    if (e.kind !== 'prompt' || parseEnvelope(e.text)) continue
+    const line = promptLine(e.text).trim()
+    if (!line || /^\/[\w:-]+$/.test(line)) continue   // a bare slash command says nothing about the topic
+    const last = out.at(-1)
+    if (last && last.text === line) last.n++         // a job firing the same prompt again
+    else out.push({ text: line, n: 1 })
+  }
+  if (!out.length && s.prompt && !parseEnvelope(s.prompt)) out.push({ text: promptLine(s.prompt), n: 1 })
+  return out
+}
+// A delivery run: a work item with a skill, or a tab the delivery skills name dlv-<id>.
+const isDelivery = (s) => !!(s.workItem && s.skill) || /^dlv-\d+$/.test(s.tabTitle ?? '')
+function dayLabel(t) {
+  const day = localDay(t), now = Date.now()
+  if (day === localDay(now)) return 'Today'
+  if (day === localDay(now - 86400_000)) return 'Yesterday'
+  return new Date(t).toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'short' })
+}
+function pastRowsHtml(past) {
+  let day = null
+  return past.map((s) => {
+    const label = dayLabel(s.updatedAt)
+    const head = label !== day ? `<div class="day">${esc(label)}</div>` : ''
+    day = label
+    const prompts = typedPrompts(s)
+    const cut = s.events.length >= MAX_EVENTS
+    const trail = prompts.map((p) => `<span class="pp">${esc(p.text)}${p.n > 1 ? ` <i>×${p.n}</i>` : ''}</span>`).join('<i class="sep">›</i>')
+    const delivery = isDelivery(s)
+    const title = s.tabTitle && !(delivery && /^dlv-\d+$/.test(s.tabTitle)) ? esc(s.tabTitle)
+      : delivery && s.workItem ? `#${esc(s.workItem)}${s.skill ? ` <span class="sk">/${esc(s.skill.name)}</span>` : ''}`
+      : delivery ? `${esc(s.tabTitle)}${s.skill ? ` <span class="sk">/${esc(s.skill.name)}</span>` : ''}`
+      : s.skill ? `<span class="sk">/${esc(s.skill.name)}</span>`
+      : prompts.length ? esc(firstSentence(prompts[0].text))
+      : '<span class="none">Nothing typed</span>'
+    const gone = s.state !== 'ended'
+    const tip = `${projectOf(s)}${s.tabTitle ? ' · ' + s.tabTitle : ''}\n${gone ? 'no heartbeat since' : 'ended'} ${clock(s.updatedAt)}`
+    return `${head}
+    <button class="row${delivery ? ' dlv' : ''}${gone ? ' gone' : ''}" data-session="${esc(s.sessionId)}" title="${esc(tip)}">
+      <span class="w">${esc(clock(s.updatedAt).slice(0, 5))}</span>
+      <span class="p">${esc(projectOf(s))}</span>
+      <span class="m"><span class="tt">${title}</span>${trail ? `<span class="x">${cut && prompts.length ? '<i class="sep">…</i>' : ''}${trail}</span>` : ''}</span>
+      <span class="g">${gone ? 'no heartbeat' : ''}</span>
+    </button>`
+  }).join('')
 }
 
 // Favicon: a 2x2 board of tiles, so the tab is easy to find. When a session needs
@@ -2043,7 +2123,7 @@ function drawerHtml(s) {
     ${s.context?.percent != null ? `<dt>context</dt><dd>${Math.round(s.context.percent)}% of ${Math.round(s.context.window / 1000)}k</dd>` : ''}
     ${s.costUsd != null ? `<dt>cost</dt><dd>$${s.costUsd.toFixed(2)}</dd>` : ''}
     ${s.cache ? `<dt>prompt cache</dt><dd>${cacheDrawerText(s)}</dd>` : ''}
-    <dt>session id</dt><dd>${esc(s.sessionId)}</dd>
+    <dt>session id</dt><dd>${esc(s.sessionId)}<button class="copy-icon" data-copy="${esc(s.sessionId)}" data-icon title="copy session id" aria-label="copy session id"><svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5v-2a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2"/></svg></button></dd>
   </dl>
   ${s.sandboxed
     ? '<p class="note">Runs in a sandbox: resume it there, not on this PC.</p>'
@@ -2074,7 +2154,7 @@ function drawerHtml(s) {
 
   if (s.prs?.length) {
     out.push(`<h3>Pull requests</h3><dl class="kv pr-list">${[...s.prs].reverse().map((p) => `
-      <dt>${esc(prName(p))}</dt><dd><a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(p.repo)}</a> · ${clock(p.at)}</dd>`).join('')}</dl>`)
+      <dt>${esc(prName(p))}</dt><dd><a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(p.repo)}</a> · ${clock(p.at)}${p.approved ? ` · <span class="approved">✓ approved</span> ${clock(p.approved)}` : ''}${p.merged ? ` · <span class="merged">✓ merged</span> ${clock(p.merged)}` : ''}</dd>`).join('')}</dl>`)
   }
 
   const progress = progressText(s)
@@ -2148,7 +2228,16 @@ function closeDrawer() {
 document.addEventListener('click', async (e) => {
   const copy = e.target.closest('[data-copy]')
   if (copy) {
-    try { await navigator.clipboard.writeText(copy.dataset.copy); copy.textContent = 'copied' } catch { copy.textContent = copy.dataset.copy }
+    // An icon keeps its look: it turns green and says so in its title for a moment.
+    const icon = 'icon' in copy.dataset
+    try {
+      await navigator.clipboard.writeText(copy.dataset.copy)
+      if (!icon) copy.textContent = 'copied'
+      else { copy.classList.add('copied'); copy.title = 'copied'; setTimeout(() => { copy.classList.remove('copied'); copy.title = 'copy session id' }, 1500) }
+    } catch {
+      if (!icon) copy.textContent = copy.dataset.copy
+      else copy.title = 'copy failed: select the id instead'
+    }
     return
   }
   // A PR link on a tile: the tile is a button, so it can't hold a real <a>.
