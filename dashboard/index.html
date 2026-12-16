@@ -977,6 +977,12 @@ function todayCost(now) {
   return { total, byProject, uncounted, boxed }
 }
 
+// A done note that starts "close me:" or "keep open:" says whether the window is still needed.
+function doneWord(note) {
+  const m = /^\s*(close me|keep open)\b/i.exec(note || '')
+  return m ? ` · ${m[1].toLowerCase()}` : ''
+}
+
 function renderToday(now, active) {
   const { total, byProject, uncounted, boxed } = todayCost(now)
   const waiting = countIn(active, 'waiting')
@@ -1528,7 +1534,7 @@ function tileHtml(s) {
   const phase = reported ?? (s.done && s.state === 'idle' ? null : phaseOf(s))
   const after = s.done ? s.events.filter((e) => e.kind === 'prompt' && e.t > s.done.at).length : 0
   const done = s.done
-    ? `<span class="done-badge" title="said it was done ${esc(clock(s.done.at))}${s.done.note ? `: ${esc(s.done.note)}` : ''}">✓ Done${after ? ` · +${after}` : ''}</span>`
+    ? `<span class="done-badge" title="said it was done ${esc(clock(s.done.at))}${s.done.note ? `: ${esc(s.done.note)}` : ''}">✓ Done${doneWord(s.done.note)}${after ? ` · +${after}` : ''}</span>`
     : ''
   const parts = []
   parts.push(`
@@ -2274,7 +2280,7 @@ function renderQueue() {
     <div class="q ${esc(i.state)}${st === 'ended' ? ' ended' : ''}">
       <span class="st">${esc(i.state)}</span>
       <span class="p" title="${esc(i.cwd)}">${esc(i.name)}</span>
-      <span class="wi">#${esc(i.workItem)}</span>
+      <span class="wi">#${esc(i.workItem)}${i.origin ? ` <span title="a follow-up of #${esc(i.origin)}">↳ #${esc(i.origin)}</span>` : ''}</span>
       <span class="x">${info}</span>
       <span class="acts">${acts.map(([action, label, title]) =>
         `<button data-queue="${action}" data-id="${esc(i.id)}" title="${esc(title)}">${label}</button>`).join('')}</span>

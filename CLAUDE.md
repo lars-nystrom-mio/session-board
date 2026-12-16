@@ -137,6 +137,11 @@ the slot frees once the main turn has ended. Otherwise the slot frees after
 when the subagent that started it ends, or after 2 h, since a notification
 delivered into a running turn, or to a subagent, never reaches a hook). **Needs you** never frees a slot.
 
+A `done` note that starts `close me:` or `keep open:` shows on the badge
+(`doneWord` in the page), so a done session that still waits for an orchestrator
+doesn't read as finished. An `add` may carry `origin`, the work item a follow-up
+came from (`check_origin`); it is a label on the queue row and decides nothing.
+
 The status file keeps two axes apart: `state` is the activity the hooks
 observe, `done` is the task status only the model sets. A prompt after `done`
 leaves it standing; only `board_status working` clears it. The tile shows a

@@ -10,7 +10,7 @@ import uuid
 from functools import partial
 from pathlib import Path
 
-from serve import GONE_MS, KEEP_ENDED, MACHINE_STALE_MS, ORCHESTRATE_MS, ORCHESTRATE_PROMPT, START_MS, Handler, Queue, Server, advance, check_launch, child_env, find_terminal, known_projects, launch_command, memory_hold, newest_machine, outside_sessions, same_origin, slot_free, trim
+from serve import GONE_MS, KEEP_ENDED, MACHINE_STALE_MS, ORCHESTRATE_MS, ORCHESTRATE_PROMPT, START_MS, Handler, Queue, Server, advance, check_launch, child_env, find_terminal, known_projects, launch_command, session_name, memory_hold, newest_machine, outside_sessions, same_origin, slot_free, trim
 
 
 def write_session(board: Path, sid: str, **fields) -> None:
@@ -200,6 +200,19 @@ class LaunchCommand(unittest.TestCase):
         # NO_COLOR set by the user, with the server started outside a session, stays.
         self.assertEqual(child_env({"PATH": "p", "NO_COLOR": "1"}), {"PATH": "p", "NO_COLOR": "1"})
 
+    def test_session_is_named_for_its_role_work_item_and_project(self):
+        self.assertEqual(session_name("C:\\Dev\\Mio.SupplyChainFulfilment.API", "deliver #32259"), "Deliver #32259 · SupplyChainFulfilment")
+        self.assertEqual(session_name("C:\\Dev\\Mio.SupplyChainFulfilment.API", "orchestrate adopt"), "Orchestrate · SupplyChainFulfilment")
+        self.assertEqual(session_name("C:\\Dev\\GDPR", "/deliver 1234"), "Deliver #1234 · GDPR")
+        self.assertEqual(session_name("C:\\Dev\\Mio.EDI.OrderResponse.Ai", "deliver #77"), "Deliver · EDI.OrderResponse.Ai")
+        self.assertEqual(session_name("C:\\Dev\\session-board", "deliver #4567"), "Deliver #4567 · session-board")
+        self.assertEqual(session_name("C:\\Dev\\GDPR", "  "), "")
+
+    def test_name_goes_before_the_prompt_and_is_escaped_for_wt(self):
+        self.assertEqual(launch_command("claude", "C:\\r", "deliver #1", "sid", None, "", "Deliver #1 · r"),
+                         ["claude", "--session-id", "sid", "-n", "Deliver #1 · r", "deliver #1"])
+        self.assertEqual(launch_command("claude", "C:\\r", "", "sid", "wt", "", "a;b")[-2:], ["-n", "a\\;b"])
+
     def test_empty_prompt_passes_no_argument(self):
         self.assertEqual(launch_command("claude", "C:\\r", "", "sid", None), ["claude", "--session-id", "sid"])
         self.assertEqual(launch_command("claude", "C:\\r", "", "sid", "wt"),
@@ -384,6 +397,13 @@ class QueueActions(unittest.TestCase):
                 mock.patch("serve.time.sleep"), self.assertRaises(PermissionError):
             self.queue.save({"limits": {}, "items": []})
         self.assertFalse((self.board / "queue.tmp").exists())
+
+    def test_add_keeps_a_follow_ups_origin_and_refuses_a_bad_one(self):
+        item = self.queue.act({"action": "add", "workItem": "12", "cwd": self.repo, "origin": "#7"}, self.projects)
+        self.assertEqual(item["origin"], "7")
+        self.assertNotIn("origin", self.add(13))
+        with self.assertRaises(ValueError):
+            self.queue.act({"action": "add", "workItem": "14", "cwd": self.repo, "origin": "x; rm"}, self.projects)
 
     def test_add_starts_the_first_and_queues_the_rest(self):
         first = self.add(1)

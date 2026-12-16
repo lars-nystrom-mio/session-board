@@ -13,6 +13,9 @@ import {
   QUIET_TOOLS,
   addMessage,
   addPrs,
+  markPrs,
+  prStatusesOf,
+  type PrStatus,
   stepSeen,
   streamed,
   toolEndSeen,
@@ -63,8 +66,8 @@ import {
   toolLabel,
   trimAgents,
   workItemOf,
-  ORCHESTRATOR_WAIT,
-  waitsForOrchestrator,
+  lastReplyOf,
+  tabWaitText,
   wtAttentionArgv,
   wtAttentionInput,
 } from './lib'
@@ -114,6 +117,7 @@ let heartbeat: Timer | null = null
 let ticks = 0
 let hasWarned = false
 let transcriptPath = ''
+let tabWaitTimer: Timer | null = null
 let memoryPid = 0
 let memoryFailures = 0
 const tools = new Map<string, ToolRec>()
@@ -217,6 +221,35 @@ async function findTranscript($: EngineInterface): Promise<string> {
     if (dir.kind === 'dir' && (await $.fs.exists(path))) return path
   }
   return ''
+}
+
+// Intelligent Terminal: a session that stops while it waits shows the wait as
+// Attention instead of idle. A plugin's classic.Stop never runs (the built-in
+// cc-plugin-sec-default takes it), so this goes from turn.complete, after a
+// delay that lets IT's own Stop hook mark the tab idle first. Outside IT there
+// is no WTCLI_PATH and nothing is sent.
+const TAB_WAIT_DELAY_MS = 4_000
+
+function tabWaitLater($: EngineInterface) {
+  tabWaitTimer?.cancel()
+  tabWaitTimer = $.clock.after(TAB_WAIT_DELAY_MS, () => {
+    tabWaitTimer = null
+    void sendTabWait($)
+  })
+}
+
+async function sendTabWait($: EngineInterface) {
+  try {
+    if (!board || mainRunning) return
+    const wtcli = await $.env.get('WTCLI_PATH')
+    if (!wtcli) return
+    transcriptPath ||= await findTranscript($)
+    const reply = transcriptPath ? lastReplyOf(await $.fs.read(transcriptPath)) : null
+    if (!board || mainRunning) return
+    const wait = tabWaitText(board, reply)
+    if (!wait) return
+    await $.process.run(wtAttentionArgv(wtcli), { stdin: wtAttentionInput(board.sessionId, board.cwd, wait), timeoutMs: 5_000 })
+  } catch {}
 }
 
 // The title is in the transcript from the first turn on, and changes with
@@ -467,6 +500,9 @@ async function init($: EngineInterface, cwd: string, interactive: boolean, reaso
 
   heartbeat?.cancel()
   heartbeat = $.clock.every(HEARTBEAT_MS, () => void tick($))
+  // After /reload-plugins or a resume, a session that already waits shows it
+  // without waiting for its next turn to end.
+  tabWaitLater($)
 }
 
 async function ensure($: EngineInterface): Promise<Board | null> {
@@ -559,6 +595,8 @@ async function endSession($: EngineInterface, reason: string) {
   heartbeat = null
   writeTimer?.cancel()
   writeTimer = null
+  tabWaitTimer?.cancel()
+  tabWaitTimer = null
   mainRunning = false
   board.state = 'ended'
   board.endReason = reason
@@ -667,6 +705,7 @@ async function turnCompleted($: EngineInterface, e: TurnEnd) {
     event('turn', e.isAborted ? 'interrupted' : `turn done in ${secs}s`)
     await refreshSlow($)
     await readTranscript($)
+    if (!e.isAborted) tabWaitLater($)
   }
   schedule($)
 }
@@ -704,10 +743,15 @@ async function toolStarted($: EngineInterface, tool: string, input: Record<strin
   return rec
 }
 
-function toolEnded($: EngineInterface, rec: ToolRec, tool: string, outcome: 'ok' | 'denied' | 'failed', prs: Omit<PrRec, 'at'>[]) {
+function toolEnded($: EngineInterface, rec: ToolRec, tool: string, outcome: 'ok' | 'denied' | 'failed', prs: Omit<PrRec, 'at'>[], statuses: PrStatus[] = []) {
   tools.delete(rec.id)
   if (board) toolEndSeen(board, rec.agentId, now())
   notePrs(prs, agentName(rec.agentId))
+  for (const status of board ? statuses : []) {
+    for (const { pr, word } of markPrs(board!, status, now())) {
+      event('tool', `PR ${pr.repo} ${pr.host === 'github' ? '#' : '!'}${pr.number} ${word}`, agentName(rec.agentId))
+    }
+  }
   if (outcome === 'denied') event('error', `${rec.tool} denied`, agentName(rec.agentId))
   if (outcome === 'failed') event('error', `${rec.tool} failed${rec.summary ? `: ${rec.summary}` : ''}`, agentName(rec.agentId))
   if (board?.waiting?.tool === tool) board.waiting = null
@@ -761,23 +805,6 @@ export const register: Register = (on) => {
     return next(e)
   })
 
-  // Settings hooks run beneath modules, so after next() Intelligent Terminal's
-  // own Stop hook has marked the tab idle, and this Attention replaces it.
-  // Outside Intelligent Terminal wtcli is missing or refuses; that's ignored.
-  on('classic.Stop', async ($, e, next) => {
-    const result = await next(e)
-    if (board && waitsForOrchestrator(board)) {
-      await $.process
-        .run(wtAttentionArgv(), { stdin: wtAttentionInput(e.session_id, e.cwd, ORCHESTRATOR_WAIT), timeoutMs: 5_000 })
-        .catch(() => {})
-    }
-    return result
-  }).catch(($, e, next) => next(e)) // the board only observes: on failure the stop goes on
-
-  // Claude Code's own idle reminder would put its generic text over the wait.
-  on('classic.Notification', async ($, e, next) =>
-    next(board && waitsForOrchestrator(board) && e.notification_type === 'idle_prompt' ? { ...e, message: ORCHESTRATOR_WAIT } : e),
-  ).catch(($, e, next) => next(e))
 
   // A model request; it streams, so the hook forwards the chunks as they come.
   // The main thread's chunks also move lastStepAt on, which the heartbeat writes.
@@ -828,6 +855,7 @@ export const register: Register = (on) => {
     if (!rec) return next(e)
     let outcome: 'ok' | 'denied' | 'failed' = 'failed'
     let prs: Omit<PrRec, 'at'>[] = []
+    let statuses: PrStatus[] = []
     try {
       const result = await next(e)
       outcome = result.deny !== undefined ? 'denied' : result.isError ? 'failed' : 'ok'
@@ -841,10 +869,11 @@ export const register: Register = (on) => {
         prs = found.prs
         // Fire and forget: the lookup never holds up the tool call.
         if (found.lookup) void resolvePr($, found.lookup, agentName(e.agentId)).catch(() => {})
+        statuses = prStatusesOf(e.tool, input, result.text ?? '')
       }
       return result
     } finally {
-      toolEnded($, rec, e.tool, outcome, prs)
+      toolEnded($, rec, e.tool, outcome, prs, statuses)
     }
   }).catch(($, e, next) => next(e)) // the board only observes: on failure the call goes on
 }

@@ -52,6 +52,10 @@ export type PrRec = {
   number: number
   host: 'github' | 'ado'
   at: number
+  // When the session's own `az repos pr` or `gh pr` call first showed it
+  // approved or merged (`prStatusesOf`); gone once a later call shows it isn't.
+  approved?: number
+  merged?: number
 }
 
 export type Waiting = {
@@ -341,13 +345,29 @@ export function toolLabel(tool: string): string {
   return mcp ? `${(mcp[1] ?? '').replace(/^claude_ai_/, '')} · ${mcp[2]}` : tool
 }
 
+// Credentials in a command or URL, masked before the board stores any of it:
+// the status file sits on disk and the page shows it. Masking comes before
+// clipping, so a token cut off at the edge is masked too.
+const SECRETS: [RegExp, string][] = [
+  [/\b(Bearer|Basic)\s+[\w.~+/=-]{8,}/gi, '$1 •••'],
+  [/(Authorization:\s*)(?!(?:Bearer|Basic)\b)((?:token|Token|PAT)\s+)?[^\s'"]{8,}/gi, '$1$2•••'],
+  [/((?:^|\s)(?:-u|--user)[=\s]+["']?[^\s:'"]*:)[^\s'"@]+/g, '$1•••'],
+  [/(\b[a-z][\w+.-]*:\/\/[^\s:/@'"]*:)[^\s@/'"]+@/gi, '$1•••@'],
+  [/([?&](?:access_token|token|api[-_]?key|key|sig|password|pat|secret)=)[^&\s'"#]+/gi, '$1•••'],
+  [/\b([A-Z][A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|PAT|API_KEY|APIKEY)[A-Z0-9_]*\s*=\s*["']?)[^\s'"]{6,}/g, '$1•••'],
+]
+
+export function maskSecrets(text: string): string {
+  return SECRETS.reduce((t, [re, to]) => t.replace(re, to), text)
+}
+
 // One short line saying what a tool call is doing.
 export function summarize(tool: string, input: Record<string, unknown>): string {
   const s = (key: string) => (typeof input[key] === 'string' ? (input[key] as string) : '')
   switch (tool) {
     case 'Bash':
     case 'PowerShell':
-      return clip(s('command'), 120)
+      return clip(maskSecrets(s('command')), 120)
     case 'Read':
     case 'Write':
     case 'Edit':
@@ -362,7 +382,7 @@ export function summarize(tool: string, input: Record<string, unknown>): string 
     case 'Skill':
       return clip(`${s('skill')} ${s('args')}`, 120)
     case 'WebFetch':
-      return clip(s('url'), 120)
+      return clip(maskSecrets(s('url')), 120)
     case 'WebSearch':
       return clip(s('query'), 120)
     case 'SendMessage':
@@ -372,7 +392,7 @@ export function summarize(tool: string, input: Record<string, unknown>): string 
       return clip(questions?.[0]?.question ?? '', 160)
     }
     default:
-      return clip(s('description') || s('command') || s('query') || s('url'), 120)
+      return clip(maskSecrets(s('description') || s('command') || s('query') || s('url')), 120)
   }
 }
 
@@ -734,13 +754,30 @@ export function prLinksOf(text: string): Omit<PrRec, 'at'>[] {
   return found.size > MAX_PRS_PER_TEXT ? [] : [...found.values()]
 }
 
+// Commands that only read files or history: a PR link in what they print is
+// in the code or docs being read (a test's made-up URL), not this session's.
+const READERS = new Set(['cd', 'pushd', 'set-location', 'rg', 'grep', 'egrep', 'fgrep', 'cat', 'head', 'tail', 'sed', 'awk',
+  'less', 'more', 'type', 'wc', 'sort', 'uniq', 'cut', 'tr', 'nl', 'ls', 'find', 'findstr', 'get-content', 'gc',
+  'select-string', 'sls', 'get-childitem', 'gci', 'dir'])
+const GIT_READERS = new Set(['diff', 'show', 'log', 'grep', 'blame', 'status', 'ls-files', 'cat-file'])
+
+function onlyReads(command: string): boolean {
+  const words = command.split(/&&|\|\||[;|\n]/).map((part) => part.trim()).filter(Boolean)
+    .map((part) => part.match(/^(?:\w+=\S*\s+)*["']?([\w.:\\/-]+?)(?:\.exe)?["']?(?:\s+(?:-\S+\s+)*([\w-]+))?(?:\s|$)/))
+  return words.length > 0 && words.every((m) => {
+    const name = m?.[1]?.split(/[\\/]/).at(-1)?.toLowerCase()
+    return name !== undefined && (READERS.has(name) || (name === 'git' && GIT_READERS.has(m?.[2]?.toLowerCase() ?? '')))
+  })
+}
+
 // Tools whose output can name a PR this session made or works on. Listings
 // are skipped, matched as the gh or az call itself: a PR body passed in the
-// same command can mention "pr list" in prose.
+// same command can mention "pr list" in prose. So are commands that only
+// read files (`onlyReads`).
 export function scansForPrs(tool: string, input: Record<string, unknown>): boolean {
   if (tool === 'Bash' || tool === 'PowerShell') {
     const command = typeof input.command === 'string' ? input.command : ''
-    return !/\b(?:gh|az\s+repos)\s+pr\s+list\b/i.test(command)
+    return !/\b(?:gh|az\s+repos)\s+pr\s+list\b/i.test(command) && !onlyReads(command)
   }
   return tool === 'Agent' || tool.startsWith('mcp__')
 }
@@ -756,6 +793,130 @@ export function prsOfTool(tool: string, input: Record<string, unknown>, output: 
     if (lookup && prs.some((p) => p.host === 'ado' && p.number === lookup?.id)) lookup = null
   }
   return { prs, lookup }
+}
+
+// What finished `az repos pr` and `gh pr` calls say about a PR: whether
+// it is approved and whether it is merged (also Azure DevOps' REST API). The board never asks itself: it
+// reads what the session ran, such as after "PR 36067 approved" in a prompt.
+// Each field is set only when the output answers it. Azure DevOps: approved
+// is a vote of 10 or 5 and none below 0, merged is `status` `completed`.
+// GitHub: `reviewDecision`, `state` (or `mergedAt`), `gh pr review --approve`
+// and `gh pr merge`'s "merged pull request". `number` is null when the call
+// names none (the branch's PR); `markPrs` then needs the session to have one.
+export type PrStatus = { host: 'github' | 'ado'; number: number | null; repo: string | null; approved?: boolean; merged?: boolean }
+
+// The third form is Azure DevOps' REST API for one PR (curl or
+// Invoke-RestMethod), which prints the same JSON as `az repos pr show`; a
+// path past the id (`/threads`, whose comments have a status too) isn't it.
+const PR_CALL = /\b(?:az\s+repos\s+pr\s+([\w-]+)|gh\s+pr\s+([\w-]+)|(?:curl|invoke-restmethod|irm|invoke-webrequest|iwr)\b[^;&|\n]*?\/_apis\/git\/(?:repositories\/[^/\s"'?]+\/)?pullrequests\/(\d+)(?![\w/]))[^;&|\n]*/gi
+
+// The top-level JSON objects in a piece of output, in order.
+function jsonChunks(text: string): string[] {
+  const out: string[] = []
+  let depth = 0
+  let start = -1
+  let quoted = false
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]
+    if (quoted) {
+      if (c === '\\') i++
+      else if (c === '"') quoted = false
+    } else if (c === '"' && depth > 0) quoted = true
+    else if (c === '{') {
+      if (depth++ === 0) start = i
+    } else if (c === '}' && depth > 0 && --depth === 0) out.push(text.slice(start, i + 1))
+  }
+  return out
+}
+
+// One call with its own output.
+function prStatusOfCall(call: RegExpMatchArray, output: string): PrStatus | null {
+  // Quoted text with spaces is a description or a title, not an option.
+  const args = call[0].replace(/"[^"]*\s[^"]*"|'[^']*\s[^']*'/g, '""')
+  const verb = (call[1] ?? call[2] ?? (call[3] !== undefined ? 'rest' : '')).toLowerCase()
+  const bare = output.trim()
+  if (call[1] !== undefined || call[3] !== undefined) {
+    if (!['show', 'update', 'set-vote', 'rest'].includes(verb)) return null
+    const ids = new Set([...output.matchAll(/"pullRequestId":\s*(\d+)/g)].map((m) => Number(m[1])))
+    const named = call[3] ?? args.match(/\s--id[=\s]+["']?(\d+)/)?.[1]
+    const number = named !== undefined ? Number(named) : ids.size === 1 ? [...ids][0]! : null
+    if (number === null || ids.size > 1 || (ids.size === 1 && !ids.has(number))) return null
+    const status: PrStatus = { host: 'ado', number, repo: null }
+    let votes = [...output.matchAll(/"vote":\s*(-?\d+)/g)].map((m) => Number(m[1]))
+    // `--query "reviewers[].vote" -o tsv` prints the bare numbers.
+    if (!votes.length && /--query[=\s]+\S*vote/i.test(args) && /^\[?[\s,\d-]*\]?$/.test(bare)) votes = [...bare.matchAll(/-?\d+/g)].map(Number)
+    if (votes.length) status.approved = votes.some((v) => v >= 5) && !votes.some((v) => v < 0)
+    const state = output.match(/"status":\s*"(\w+)"/)?.[1] ??
+      (/--query[=\s]+["']?status\b/i.test(args) ? bare.match(/^(active|completed|abandoned)$/i)?.[1] : undefined)
+    // `az repos pr update --status completed -o none` prints nothing; one that
+    // can't complete the PR fails, and a failed call is never read.
+    const set = verb === 'update' ? args.match(/\s--status[=\s]+["']?(completed|abandoned)\b/i)?.[1] : undefined
+    if (state) status.merged = state.toLowerCase() === 'completed'
+    else if (set) status.merged = set.toLowerCase() === 'completed'
+    return status.approved === undefined && status.merged === undefined ? null : status
+  }
+  if (!['view', 'review', 'merge'].includes(verb)) return null
+  const url = args.match(/https:\/\/github\.com\/[\w.-]+\/([\w.-]+)\/pull\/(\d+)/i)
+  const positional = args.slice(call[0].indexOf(verb) + verb.length).match(/^(?:\s+-[-\w]+(?:[=\s]+(?!-)\S+)?)*?\s+["']?#?(\d+)["']?(?=\s|$)/)?.[1]
+  const repoFlag = args.match(/\s(?:-R|--repo)[=\s]+["']?[\w.-]+\/([\w.-]+)/)?.[1]
+  const status: PrStatus = { host: 'github', number: url ? Number(url[2]) : positional !== undefined ? Number(positional) : null, repo: url?.[1] ?? repoFlag ?? null }
+  const named = output.match(/(?:Approved|merged) pull request [\w.-]+\/([\w.-]+)#(\d+)/i)
+  if (named) [status.number, status.repo] = [Number(named[2]), named[1]!]
+  if (verb === 'review') {
+    if (!/\s(?:--approve|-a)(?=\s|$)/.test(args)) return null
+    return { ...status, approved: true }
+  }
+  // Without a terminal gh prints nothing on success, and a merge that can't
+  // happen now fails, so a finished `gh pr merge` is merged unless it was
+  // only set to merge later (`--auto`) or undone (`--disable-auto`).
+  if (verb === 'merge') return /\s--(?:auto|disable-auto)(?=[\s=]|$)/.test(args) && !/\bmerged pull request\b/i.test(output) ? null : { ...status, merged: true }
+  const numbers = new Set([...output.matchAll(/"number":\s*(\d+)/g)].map((m) => Number(m[1])))
+  if (numbers.size > 1) return null
+  if (status.number === null && numbers.size === 1) status.number = [...numbers][0]!
+  const decision = output.match(/"reviewDecision":\s*"(\w*)"/)?.[1] ??
+    (/reviewDecision/.test(args) ? bare.match(/^(APPROVED|CHANGES_REQUESTED|REVIEW_REQUIRED)$/)?.[1] : undefined)
+  if (decision) status.approved = decision === 'APPROVED'
+  const state = output.match(/"state":\s*"(OPEN|CLOSED|MERGED)"/)?.[1] ??
+    (/--jq[=\s]+["']?\.state\b|-q[=\s]+["']?\.state\b/.test(args) ? bare.match(/^(OPEN|CLOSED|MERGED)$/)?.[1] : undefined)
+  const mergedAt = output.match(/"mergedAt":\s*("[^"]+"|null)/)?.[1]
+  if (state) status.merged = state === 'MERGED'
+  else if (mergedAt) status.merged = mergedAt !== 'null'
+  return status.approved === undefined && status.merged === undefined ? null : status
+}
+
+// The PRs a finished shell call answers for. Several calls in one command
+// (`gh pr view 32 --json state; gh pr view 33 --json state`) are paired with
+// the JSON objects in the output, in order, only when there is one for each.
+export function prStatusesOf(tool: string, input: Record<string, unknown>, output: string): PrStatus[] {
+  if (tool !== 'Bash' && tool !== 'PowerShell') return []
+  const command = typeof input.command === 'string' ? input.command : ''
+  const calls = [...command.matchAll(PR_CALL)]
+  if (calls.length === 1) {
+    const one = prStatusOfCall(calls[0]!, output)
+    return one ? [one] : []
+  }
+  const chunks = jsonChunks(output)
+  if (calls.length < 2 || chunks.length !== calls.length) return []
+  return calls.flatMap((call, i) => prStatusOfCall(call, chunks[i]!) ?? [])
+}
+
+// Marks or unmarks the PRs a status names, and returns what changed. Only
+// PRs the session already has; with no number, its only one of that host.
+export function markPrs(board: Board, s: PrStatus, now: number): { pr: PrRec; word: string }[] {
+  let hits = board.prs.filter((p) => p.host === s.host && (s.number === null || p.number === s.number) &&
+    (s.repo === null || p.repo.toLowerCase() === s.repo.toLowerCase()))
+  if (s.number === null && hits.length !== 1) hits = []
+  const changed: { pr: PrRec; word: string }[] = []
+  for (const p of hits) {
+    for (const key of ['approved', 'merged'] as const) {
+      const to = s[key]
+      if (to === undefined || to === (p[key] !== undefined)) continue
+      if (to) p[key] = now
+      else delete p[key]
+      changed.push({ pr: p, word: to ? key : `no longer ${key}` })
+    }
+  }
+  return changed
 }
 
 // Adds PRs not seen yet and returns those.
@@ -1210,27 +1371,80 @@ export function boardStatus(board: Board, input: Record<string, unknown>, now: n
 
 // ---- Intelligent Terminal ----------------------------------------------------
 
-// A story session that reached `ready` stays open for its orchestrator's next
-// message (deliver's `keep open: waiting for orchestrator`). Intelligent
-// Terminal's own Stop hook shows it as idle, like a finished one.
-export const ORCHESTRATOR_WAIT = 'Waiting for orchestrator'
+// A session that stops but still waits for something says so in a closing
+// line, `keep open: <what it waits for>` or `close me: …` (the deliver and
+// orchestrate skills end each turn that way, and use the same words in the
+// `done` note). Intelligent Terminal's own Stop hook shows every stopped
+// session as idle, so the tab would read "Inaktiv" either way; this is the
+// text the tab shows instead.
+export const TAB_TEXT_MAX = 80
+const WAIT_LINE = /^(keep open|close me)\s*:?\s*(.*)$/i
 
-export function waitsForOrchestrator(board: Pick<Board, 'done'>): boolean {
-  return /waiting for (the )?orchestrator/i.test(board.done?.note ?? '')
+// One line as the model wrote it, without the markdown around it.
+function waitLineOf(line: string): string | null {
+  const plain = line
+    .replace(/\*\*|__|`/g, '')
+    .replace(/^[\s>*-]+/, '')
+    .trim()
+  const m = WAIT_LINE.exec(plain)
+  if (!m) return null
+  const rest = (m[2] ?? '').replace(/^[\s:—–-]+/, '').trim()
+  const keep = /^keep/i.test(m[1] ?? '')
+  const text = keep ? (rest ? rest.charAt(0).toUpperCase() + rest.slice(1) : 'Keep open') : rest ? `Close me: ${rest}` : 'Close me'
+  return clip(text, TAB_TEXT_MAX)
+}
+
+// The last reply's closing line wins, since it is newer than any `done` note;
+// a reply without one falls back to the note while `done` stands.
+export function tabWaitText(board: Pick<Board, 'done'>, lastReply: string | null): string | null {
+  const last = (lastReply ?? '')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .pop()
+  const fromReply = last ? waitLineOf(last) : null
+  if (fromReply) return fromReply
+  return board.done?.note ? waitLineOf(board.done.note) : null
+}
+
+// The text of the main thread's newest reply in a transcript, or null.
+export function lastReplyOf(transcript: string): string | null {
+  const lines = transcript.split('\n')
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i]
+    if (!line || !line.includes('"assistant"')) continue
+    try {
+      const rec = JSON.parse(line) as { type?: string; isSidechain?: boolean; message?: { content?: unknown } }
+      if (rec.type !== 'assistant' || rec.isSidechain) continue
+      const content = rec.message?.content
+      const text = Array.isArray(content)
+        ? content
+            .filter((c): c is { type: 'text'; text: string } => !!c && typeof c === 'object' && c.type === 'text' && typeof c.text === 'string')
+            .map((c) => c.text)
+            .join('\n')
+        : typeof content === 'string'
+          ? content
+          : ''
+      if (text.trim()) return text
+    } catch {}
+  }
+  return null
 }
 
 // Intelligent Terminal reads its sidebar state from `wtcli agent-hook`, fed a
 // Claude Code hook's stdin. A Notification shows as Attention with its message.
-export function wtAttentionArgv(): string[] {
-  return ['wtcli.exe', 'agent-hook', '--cli-source', 'claude', '--event', 'agent.notification']
+// `wtcli` must be the path IT puts in WTCLI_PATH: the bare name is an MSIX
+// alias that Bun's spawn can't run.
+export function wtAttentionArgv(wtcli: string): string[] {
+  return [wtcli, 'agent-hook', '--cli-source', 'claude', '--event', 'agent.notification']
 }
 
+// No notification_type: IT drops an `idle_prompt` one and leaves the tab idle.
 export function wtAttentionInput(sessionId: string, cwd: string, message: string): string {
   return JSON.stringify({
     session_id: sessionId,
     cwd,
     hook_event_name: 'Notification',
-    notification_type: 'idle_prompt',
     message,
   })
 }
