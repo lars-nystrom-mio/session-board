@@ -234,8 +234,8 @@ from any page but the board itself.
 ### Remote runs
 
 A build that runs on another machine shows in **Remote**, between the queue and
-the tiles, and as a **remote** badge on the tile of the session that started it,
-also while that session is idle. A session whose reported phase starts with
+the tiles. The tile of the session that started it gets a dashed border and a
+**remote** badge, also while that session is idle. A session whose reported phase starts with
 `Local:` or `Remote:` gets that badge too.
 
 The board can't see the other machine. Whatever starts the run writes one file

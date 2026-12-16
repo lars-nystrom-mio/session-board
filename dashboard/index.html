@@ -272,6 +272,10 @@
      stops: a still bar across the top instead. */
   .tile.s-running.stalled { --accent: var(--stall); border-color: color-mix(in srgb, var(--stall) 55%, var(--line)); }
   .tile.s-running.stalled::before { width: 100%; opacity: .7; animation: none; }
+  /* Built on another machine: the style says where, the color still says the state.
+     The padding gives back what the thicker border takes, so tiles stay one height. */
+  .tile.remote { border-style: dashed; border-width: 2px; padding: 13px 13px 11px; }
+  .tile.remote:not(.s-waiting, .stalled) { border-color: color-mix(in srgb, var(--run) 65%, var(--line)); }
   .tile.blip { animation: enter .35s ease both, blip .7s ease-out; }
 
   .t-top { display: flex; align-items: center; gap: 8px; min-width: 0; height: 22px; }
@@ -1558,10 +1562,12 @@ function titleOf(s) {
 // Where the session's work is built: "remote" while it has a run in remote/, or
 // what its own report says. Unlike the phase it stays while the session is idle,
 // which is how a session waits for a remote run.
+function whereOf(s) {
+  return runOf(s) ? 'remote' : /^(local|remote):/i.exec(s.progress?.phase ?? '')?.[1].toLowerCase()
+}
+
 function whereHtml(s, reported) {
-  const run = runOf(s)
-  const said = /^(local|remote):/i.exec(s.progress?.phase ?? '')?.[1].toLowerCase()
-  const where = run ? 'remote' : said
+  const run = runOf(s), where = whereOf(s)
   // The phase on the tile already says it.
   if (!where || reported?.toLowerCase().startsWith(where + ':')) return ''
   const text = run && run.state !== 'running' ? `remote · ${run.state}` : where
@@ -1980,7 +1986,7 @@ function render() {
       t = { el, html: '', lastEvent: null }
       tiles.set(s.sessionId, t)
     }
-    const cls = `tile s-${s.state}${isStale(s) ? ' stale' : ''}${stalls.get(s.sessionId) ? ' stalled' : ''}`
+    const cls = `tile s-${s.state}${isStale(s) ? ' stale' : ''}${stalls.get(s.sessionId) ? ' stalled' : ''}${whereOf(s) === 'remote' ? ' remote' : ''}`
     if (t.el.className.replace(/\s*blip/, '') !== cls) t.el.className = cls
     const html = tileHtml(s)
     if (html !== t.html) { t.el.innerHTML = html; t.html = html; t.fitW = -1 }

@@ -439,6 +439,10 @@ class MessagesView(unittest.TestCase):
         # The idle session that started the run says so; a session on other work doesn't.
         self.assertEqual(self.tile(Q).locator('.where').text_content(), 'remote')
         self.assertEqual(self.tile(P).locator('.where').count(), 0)
+        # Its border is dashed, and the tile is as tall as the others.
+        border = 'e => getComputedStyle(e).borderTopStyle'
+        self.assertEqual([self.tile(s).evaluate(border) for s in (Q, P)], ['dashed', 'solid'])
+        self.assertEqual(*(self.tile(s).evaluate('e => e.offsetHeight') for s in (Q, P)))
         self.page.click('#remote-head')
         self.assertFalse(self.page.locator('#remote').is_visible())
 
