@@ -231,6 +231,37 @@ root when there is one). The form and the **+** appear once there is at least
 one. The server takes only a work item number and one of those folders, and refuses requests
 from any page but the board itself.
 
+### Remote runs
+
+A build that runs on another machine shows in **Remote**, between the queue and
+the tiles, and as a **remote** badge on the tile of the session that started it,
+also while that session is idle. A session whose reported phase starts with
+`Local:` or `Remote:` gets that badge too.
+
+The board can't see the other machine. Whatever starts the run writes one file
+per run in `~/.claude/board/remote/`, with any name ending in `.json`, and
+rewrites it each time it checks:
+
+```json
+{
+  "kind": "story",
+  "workItem": "1234",
+  "state": "running",
+  "text": "building",
+  "title": "Export as CSV",
+  "sessionId": "<the session that started it, or empty>",
+  "startedAt": 1797425246000,
+  "endedAt": null,
+  "updatedAt": 1797425366000
+}
+```
+
+`kind` is `story` or `test`. `state` is `running`, `ready` (a result waits to be
+collected), `collected`, `green`, `red` or `failed`. A running one that hasn't
+been rewritten for 10 minutes turns orange: it may have ended unseen. Collected
+and green runs leave the list 6 hours after `endedAt`, the others after 3 days.
+The board never deletes these files.
+
 ## What a tile shows
 
 | State | Meaning |

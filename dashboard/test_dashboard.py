@@ -204,7 +204,25 @@ def write_boards(root: Path):
     fake.update({'costUsd': 9.0, 'costDay': {'day': time.strftime('%Y-%m-%d'), 'usd': 0}})
     (root / 'sandboxed' / f'{X}.json').write_text(json.dumps(fake), encoding='utf-8')
     (root / 'sandboxed' / f'{Y}.json').write_text(json.dumps(plans(now)[1]), encoding='utf-8')
+    write_runs(root, now)
     shutil.copy(PAGE, root / 'index.html')
+
+
+def write_runs(root: Path, now):
+    """Remote runs: started by idle Q, one nobody checks, and one with hostile text."""
+    (root / 'remote').mkdir()
+    run = {'kind': 'story', 'workItem': '', 'state': 'running', 'text': 'building', 'title': '', 'sessionId': '',
+           'startedAt': now - 24 * MIN, 'endedAt': None, 'updatedAt': now - MIN}
+    runs = {
+        'mine': {**run, 'workItem': '30277', 'title': 'Delivered lines', 'sessionId': Q},
+        'late': {**run, 'workItem': '555', 'startedAt': now - 20 * MIN, 'updatedAt': now - 15 * MIN},
+        'red': {**run, 'kind': 'test', 'state': 'red', 'title': 'feature/x', 'startedAt': now - 10 * MIN, 'endedAt': now - MIN,
+                'text': '<img src=x onerror=alert(1)>', 'workItem': '<b>1</b>'},
+        'old': {**run, 'state': 'green', 'endedAt': now - 7 * 60 * MIN},
+        'odd': {**run, 'state': 'constructor'},
+    }
+    for name, r in runs.items():
+        (root / 'remote' / f'{name}.json').write_text(json.dumps(r), encoding='utf-8')
 
 
 class Quiet(SimpleHTTPRequestHandler):
@@ -408,6 +426,21 @@ class MessagesView(unittest.TestCase):
         self.tile(Q).click()
         self.settled()
         self.assertIn('Implementing · step 9', self.page.locator('#d-body .progress').inner_text())
+
+    def test_remote_runs_are_listed_and_marked_on_the_tile_that_started_them(self):
+        rows = self.page.locator('#remote .q')
+        self.assertEqual(rows.locator('.st').all_text_contents(), ['running', 'running', 'red'])
+        self.assertIn('building', rows.nth(0).inner_text())
+        self.assertEqual(rows.nth(0).locator('.late').count(), 0)
+        self.assertEqual(rows.nth(1).locator('.late').count(), 1)
+        # Text from outside renders as text, and a work item that isn't a number is dropped.
+        self.assertEqual(rows.locator('img').count(), 0)
+        self.assertEqual(rows.nth(2).locator('.wi').text_content(), '')
+        # The idle session that started the run says so; a session on other work doesn't.
+        self.assertEqual(self.tile(Q).locator('.where').text_content(), 'remote')
+        self.assertEqual(self.tile(P).locator('.where').count(), 0)
+        self.page.click('#remote-head')
+        self.assertFalse(self.page.locator('#remote').is_visible())
 
     def test_a_full_tile_keeps_the_height_and_cuts_nothing(self):
         # 370px of viewport leaves the narrowest tile the grid allows.

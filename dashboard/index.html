@@ -179,6 +179,9 @@
   .q .acts button:hover { color: var(--text); border-color: var(--muted); }
   .q .acts button:focus-visible { outline: 2px solid var(--run); outline-offset: 1px; }
   .q.ended { opacity: .7; }
+  /* Remote runs use the queue's rows. A result that waits for you stands out. */
+  .q.ready .st, .q.stale .st, .q .late { color: var(--warn); }
+  .q.red .st { color: var(--you); }
   .grid {
     display: grid; gap: 14px; align-items: start;
     grid-template-columns: repeat(auto-fill, minmax(min(330px, 100%), 1fr));
@@ -292,6 +295,8 @@
   .project, .tab { flex: 1 1 0; min-width: 0; max-width: max-content; }
   .branch { flex: .6 1 0; min-width: 0; max-width: max-content; }
   /* A session in a sandbox: its tile comes from a file the sandbox wrote. */
+  .where { flex: none; padding: 0 6px; border: 1px solid var(--line); border-radius: 5px; font-family: var(--mono); font-size: 10.5px; color: var(--muted); }
+  .where.remote { color: var(--run); border-color: currentColor; }
   .sbx { flex: none; padding: 0 6px; border: 1px dashed var(--muted); border-radius: 5px; font-size: 10.5px; color: var(--muted); }
   .since { flex: none; margin-left: auto; font-family: var(--mono); font-size: 11px; color: var(--muted); white-space: nowrap; }
   .s-waiting .since { color: var(--you); }
@@ -723,6 +728,10 @@
   <section class="queue-wrap" id="queue-wrap" hidden>
     <div class="g-bar"><button class="g-head" id="queue-head" aria-controls="queue"></button></div>
     <div class="queue" id="queue" aria-label="Queue"></div>
+  </section>
+  <section class="queue-wrap" id="remote-wrap" hidden>
+    <div class="g-bar"><button class="g-head" id="remote-head" aria-controls="remote"></button></div>
+    <div class="queue" id="remote" aria-label="Remote runs"></div>
   </section>
   <div id="groups"></div>
   <div id="empty"></div>
@@ -1546,6 +1555,19 @@ function titleOf(s) {
 
 // ---- Tiles ----------------------------------------------------------------
 
+// Where the session's work is built: "remote" while it has a run in remote/, or
+// what its own report says. Unlike the phase it stays while the session is idle,
+// which is how a session waits for a remote run.
+function whereHtml(s, reported) {
+  const run = runOf(s)
+  const said = /^(local|remote):/i.exec(s.progress?.phase ?? '')?.[1].toLowerCase()
+  const where = run ? 'remote' : said
+  // The phase on the tile already says it.
+  if (!where || reported?.toLowerCase().startsWith(where + ':')) return ''
+  const text = run && run.state !== 'running' ? `remote · ${run.state}` : where
+  return `<span class="where ${where}" title="${esc(run ? `${run.kind === 'test' ? 'full test' : 'story'} on another machine: ${run.text}` : s.progress.phase)}">${esc(text)}</span>`
+}
+
 function tileHtml(s) {
   const stale = isStale(s)
   const stall = stalls.get(s.sessionId)
@@ -1566,6 +1588,7 @@ function tileHtml(s) {
     <div class="t-top">
       <span class="state-dot"></span>
       <span class="project">${esc(projectOf(s))}</span>
+      ${whereHtml(s, reported)}
       ${s.sandboxed ? '<span class="sbx" title="runs in a sandbox; what this tile shows comes from the sandbox">sandbox</span>' : ''}
       ${s.tabTitle ? `<span class="tab" title="terminal tab: ${esc(s.tabTitle)}">${esc(s.tabTitle)}</span>` : ''}
       ${s.branch ? `<span class="branch">${esc(s.branch)}</span>` : ''}
@@ -2617,6 +2640,94 @@ function notify(s, kind, took = 0, stall = null) {
 
 let pollTimer = null
 let polling = false
+// ---- Remote runs ------------------------------------------------------------
+
+// Builds on another machine. Whatever starts one writes remote/<any name>.json in
+// the board folder and rewrites it as the run goes (README, "Remote runs"); the
+// page can't ask the other machine itself.
+const RUN_STATES = new Set(['running', 'ready', 'collected', 'green', 'red', 'failed'])
+const RUN_SETTLED = new Set(['collected', 'green'])  // nothing left to do
+const RUN_SHOW_MS = 3 * 24 * 3600_000   // a run that needs you stays listed this long
+const RUN_LATE_MS = 10 * 60_000         // a running one nobody checked for this long may have stopped
+let runs = []
+let remoteCollapsed = false
+try { remoteCollapsed = !!localStorage.getItem('sessionBoard.remoteCollapsed') } catch {}
+
+async function loadRuns() {
+  let files
+  try {
+    const doc = new DOMParser().parseFromString(await fetchText('remote/'), 'text/html')
+    files = [...doc.querySelectorAll('a')].map((a) => a.getAttribute('href')).filter((h) => h.endsWith('.json') && !h.includes('/'))
+  } catch {
+    runs = []
+    return
+  }
+  const before = new Map(runs.map((r) => [r.file, r]))
+  const now = Date.now()
+  runs = (await Promise.all(files.map(async (file) => {
+    try {
+      return { ...runFrom(JSON.parse(await fetchText('remote/' + file))), file }
+    } catch {
+      return before.get(file) ?? null  // mid-write: next poll
+    }
+  }))).filter((r) => r?.state && (r.state === 'running' || now - r.endedAt < (RUN_SETTLED.has(r.state) ? QUEUE_SHOW_ENDED_MS : RUN_SHOW_MS)))
+    .sort((a, b) => a.startedAt - b.startedAt || (a.file < b.file ? -1 : 1))
+}
+
+function runFrom(r) {
+  const text = (v) => (typeof v === 'string' ? v.slice(0, 300) : '')
+  const time = (v) => (Number.isFinite(v) ? v : 0)
+  return {
+    kind: r.kind === 'test' ? 'test' : 'story', state: RUN_STATES.has(r.state) ? r.state : null,
+    workItem: /^\d{1,9}$/.test(r.workItem) ? r.workItem : '', text: text(r.text), title: text(r.title), sessionId: text(r.sessionId),
+    startedAt: time(r.startedAt), endedAt: time(r.endedAt), updatedAt: time(r.updatedAt),
+  }
+}
+
+// A session's newest run that isn't settled. A run names the session that started
+// it; one that doesn't belongs to whoever is on its work item.
+const runOf = (s) => runs.findLast((r) => !RUN_SETTLED.has(r.state) &&
+  (r.sessionId ? r.sessionId === s.sessionId : !!r.workItem && r.workItem === s.workItem))
+
+function renderRemote() {
+  const now = Date.now()
+  const html = runs.map((r) => {
+    const late = r.state === 'running' && now - r.updatedAt > RUN_LATE_MS
+    const when = r.state === 'running'
+      ? `${live(r.startedAt)} · <span${late ? ' class="late" title="nobody has checked this run lately; it may have ended"' : ''}>checked ${live(r.updatedAt)} ago</span>`
+      : clock(r.endedAt)
+    return `
+    <div class="q ${r.state}${late ? ' stale' : ''}${RUN_SETTLED.has(r.state) ? ' ended' : ''}">
+      <span class="st">${r.state}</span>
+      <span class="p" title="${esc(r.title)}">${esc(r.title || (r.kind === 'test' ? 'full test' : 'story'))}</span>
+      <span class="wi">${r.workItem ? '#' + r.workItem : ''}</span>
+      <span class="x" title="${esc(r.text)}">${r.kind === 'test' ? 'full test' : 'story'} · ${when} · ${esc(r.text)}</span>
+      <span class="acts"></span>
+    </div>`
+  }).join('')
+  $('remote-wrap').hidden = !html
+  $('remote-wrap').classList.toggle('collapsed', remoteCollapsed)
+  const count = (...states) => runs.filter((r) => states.includes(r.state)).length
+  const bits = [[count('running'), 'run', 'running'], [count('ready'), '', 'ready'], [count('collected', 'green'), '', 'finished'], [count('red', 'failed'), 'you', 'failed']]
+    .map(([n, c, w]) => (n ? `<span class="${c}"><b>${n}</b> ${w}</span>` : '')).join('')
+  const head = `<svg class="chev" viewBox="0 0 10 10" aria-hidden="true"><path d="M3.5 2 6.5 5 3.5 8"/></svg>
+    <span class="g-name">Remote</span>
+    <span class="g-count">${count('running')}</span>
+    <span class="summary">${bits}</span>`
+  const h = $('remote-head')
+  if (h.dataset.html !== head) { h.innerHTML = head; h.dataset.html = head }
+  h.setAttribute('aria-expanded', String(!remoteCollapsed))
+  const el = $('remote')
+  el.hidden = remoteCollapsed
+  if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; tick() }
+}
+
+$('remote-head').addEventListener('click', () => {
+  remoteCollapsed = !remoteCollapsed
+  try { localStorage.setItem('sessionBoard.remoteCollapsed', remoteCollapsed ? '1' : '') } catch {}
+  renderRemote()
+})
+
 let polledOnce = false
 
 // Chrome and Edge slow a hidden tab's own timers to about once a minute after
@@ -2650,8 +2761,10 @@ async function poll() {
   pollWorker?.postMessage(0)
   const status = $('status')
   try {
+    if (!document.hidden) await loadRuns()
     sessions = await loadSessions()
     render()
+    if (!document.hidden) renderRemote()
     noteTransitions(sessions, Date.now())
     renderNotify()
     if (queueServed && !document.hidden) await loadQueue()
