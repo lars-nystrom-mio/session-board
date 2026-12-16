@@ -8,7 +8,7 @@ GET serves the board folder like `python -m http.server`, directory index
 included, so the page reads `sessions/` the same way.
 
 GET  api/queue -> {"prompt", "maxSessions", "held", "projects": [{"path", "name", "max", "busy"}], "items": [...]}
-POST api/queue {"action": "add", "workItem": "1234", "cwd": "<a path from projects>"}
+POST api/queue {"action": "add", "workItem": "1234", "cwd": "<a path from projects>"[, "origin": "1200"]}
                {"action": "cancel" | "first" | "release", "id": "<item id>"}
                {"action": "limit", "cwd": "<a path from projects>", "max": 2}
                {"action": "open", "cwd": "<a path from projects>"}
@@ -180,6 +180,16 @@ def check_launch(body, projects: list[dict]) -> tuple[str, str]:
     return item, project["path"]
 
 
+def check_origin(body) -> str | None:
+    """The work item a queued one follows up on, if the request names one. Only a label for the page."""
+    origin = str(body.get("origin") or "").strip().lstrip("#")
+    if not origin:
+        return None
+    if not WORK_ITEM.match(origin):
+        raise ValueError("origin must be a work item number")
+    return origin
+
+
 def check_id(body) -> str:
     item_id = body.get("id") if isinstance(body, dict) else None
     if not isinstance(item_id, str) or not ITEM_ID.match(item_id):
@@ -338,7 +348,31 @@ def child_env(environ=os.environ) -> dict:
             if not (k == "CLAUDECODE" or k.startswith("CLAUDE_CODE_") or (from_session and k == "NO_COLOR"))}
 
 
-def launch_command(claude: str, cwd: str, prompt: str, session_id: str, wt: str | None, profile: str = "") -> list[str]:
+PROJECT_AFFIXES = re.compile(r"^(?:[A-Za-z]+\.)?(.+?)(?:\.(?:API|Api|App|WebApp))?$")
+
+
+def project_label(cwd: str) -> str:
+    """A short project name for a tab: the folder without an org prefix or an
+    API/App suffix, so Mio.SupplyChainFulfilment.API reads SupplyChainFulfilment."""
+    name = Path(cwd).name
+    m = PROJECT_AFFIXES.match(name) if "." in name else None
+    return (m.group(1) if m else name) or name
+
+
+def session_name(cwd: str, prompt: str) -> str:
+    """What a started session is called, which Claude Code also makes the
+    terminal tab's title: what it does, its work item and the project.
+    `deliver #32259` in Mio.SupplyChainFulfilment.API is
+    "Deliver #32259 · SupplyChainFulfilment". An empty prompt gets no name."""
+    if not prompt.strip():
+        return ""
+    role = prompt.strip().lstrip("/").split()[0].capitalize()
+    item = re.search(r"#?\b(\d{3,7})\b", prompt)
+    return f"{role}{f' #{item.group(1)}' if item else ''} · {project_label(cwd)}"
+
+
+def launch_command(claude: str, cwd: str, prompt: str, session_id: str, wt: str | None, profile: str = "",
+                   name: str = "") -> list[str]:
     """The command that opens a session; an empty prompt opens an empty one.
 
     Without `profile` Windows Terminal gives the tab claude.exe's icon, which is
@@ -347,7 +381,8 @@ def launch_command(claude: str, cwd: str, prompt: str, session_id: str, wt: str 
     if wt:
         # wt splits its command line on ';' into several commands.
         prompt = prompt.replace(";", "\\;")
-    args = [claude, "--session-id", session_id, *([prompt] if prompt else [])]
+        name = name.replace(";", "\\;")
+    args = [claude, "--session-id", session_id, *(["-n", name] if name else []), *([prompt] if prompt else [])]
     if not wt:
         return args
     return [wt, "-w", "0", "new-tab", *(["-p", profile] if profile else []), "-d", cwd, *args]
@@ -368,7 +403,7 @@ def launch(cwd: str, prompt: str, session_id: str, wt_profile: str = "", termina
     claude = shutil.which("claude")
     if not claude:
         raise FileNotFoundError("claude is not on PATH")
-    cmd = launch_command(claude, cwd, prompt, session_id, find_terminal(terminal), wt_profile)
+    cmd = launch_command(claude, cwd, prompt, session_id, find_terminal(terminal), wt_profile, session_name(cwd, prompt))
     flags = subprocess.CREATE_NEW_CONSOLE | subprocess.CREATE_NEW_PROCESS_GROUP
     subprocess.Popen(cmd, cwd=cwd, env=child_env(), creationflags=flags,
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -480,6 +515,9 @@ class Queue:
                 name = next(p["name"] for p in projects if p["path"] == cwd)
                 item = {"id": uuid.uuid4().hex[:12], "workItem": work_item, "cwd": cwd, "name": name,
                         "state": "queued", "queuedAt": now}
+                origin = check_origin(body)
+                if origin:
+                    item["origin"] = origin
                 q["items"].append(item)
             elif action == "orchestrate":
                 project = check_folder(body, projects)

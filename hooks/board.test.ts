@@ -1,5 +1,5 @@
 import { describe, expect, mock, test } from 'claude-code/testing'
-import { STALE_BOARD_MS, removeScript, staleBoards, clip, clipLines, promptParts, promptLine, costDayOf, localDay, addMessage, crossSessionMessage, peerNotice, sendTarget, MAX_MESSAGES, boardStatus, progressOf, progressText, boardPlan, planWaiting, plannedWork, pruneShells, shellReported, shellToolDone, SHELL_MAX_MS, addPrs, maskSecrets, markPrs, prStatusesOf, adoOrgOf, cronFired, cronToolDone, nextCronMatch, pruneCrons, CRON_EXPIRY_MS, WAKEUP_ID, adoPrLink, adoPrLookupOf, adoPrShowArgv, adoRepoOf, cacheTtlOf, stepSeen, streamed, toolEndSeen, childLabel, deriveState, freshBoard, memoryOf, parseMachine, parseProbe, prLinksOf, prsOfTool, pushEvent, projectDirName, scansForPrs, sessionTitleOf, slashCommand, housekeepingCommand, summarize, toolLabel, trimAgents, workItemOf, skillTakesWorkItem, skillWorkItem, skillRulesOf, DEFAULT_SKILL_RULES, MAX_AGENTS, MAX_EVENTS, MEMORY_HISTORY, type ProcRec, ORCHESTRATOR_WAIT, waitsForOrchestrator, wtAttentionArgv, wtAttentionInput } from './lib'
+import { STALE_BOARD_MS, removeScript, staleBoards, clip, clipLines, promptParts, promptLine, costDayOf, localDay, addMessage, crossSessionMessage, peerNotice, sendTarget, MAX_MESSAGES, boardStatus, progressOf, progressText, boardPlan, planWaiting, plannedWork, pruneShells, shellReported, shellToolDone, SHELL_MAX_MS, addPrs, maskSecrets, markPrs, prStatusesOf, adoOrgOf, cronFired, cronToolDone, nextCronMatch, pruneCrons, CRON_EXPIRY_MS, WAKEUP_ID, adoPrLink, adoPrLookupOf, adoPrShowArgv, adoRepoOf, cacheTtlOf, stepSeen, streamed, toolEndSeen, childLabel, deriveState, freshBoard, memoryOf, parseMachine, parseProbe, prLinksOf, prsOfTool, pushEvent, projectDirName, scansForPrs, sessionTitleOf, slashCommand, housekeepingCommand, summarize, toolLabel, trimAgents, workItemOf, skillTakesWorkItem, skillWorkItem, skillRulesOf, DEFAULT_SKILL_RULES, MAX_AGENTS, MAX_EVENTS, MEMORY_HISTORY, type ProcRec, TAB_TEXT_MAX, tabWaitText, lastReplyOf, wtAttentionArgv, wtAttentionInput } from './lib'
 
 describe('summaries', () => {
   test('a tool call becomes one short line', async () => {
@@ -1492,21 +1492,49 @@ describe('turn.step failures', () => {
 })
 
 describe('Intelligent Terminal', () => {
-  test('a session done but kept open for its orchestrator is waiting', async () => {
-    expect(waitsForOrchestrator({ done: { at: 1, note: 'keep open: waiting for orchestrator' } })).toBe(true)
-    expect(waitsForOrchestrator({ done: { at: 1, note: 'Keep open: waiting for the orchestrator (READY sent)' } })).toBe(true)
-    expect(waitsForOrchestrator({ done: { at: 1, note: 'parked (context), re-queued' } })).toBe(false)
-    expect(waitsForOrchestrator({ done: { at: 1, note: '' } })).toBe(false)
-    expect(waitsForOrchestrator({ done: null })).toBe(false)
+  test('a done note kept open shows what the session waits for', async () => {
+    expect(tabWaitText({ done: { at: 1, note: 'keep open: waiting for orchestrator' } }, null)).toBe('Waiting for orchestrator')
+    expect(tabWaitText({ done: { at: 1, note: 'Keep open: waiting for the orchestrator (READY sent)' } }, null)).toBe('Waiting for the orchestrator (READY sent)')
+    expect(tabWaitText({ done: { at: 1, note: 'close me: merged as PR 39065' } }, null)).toBe('Close me: merged as PR 39065')
+    expect(tabWaitText({ done: { at: 1, note: 'parked (context), re-queued' } }, null)).toBe(null)
+    expect(tabWaitText({ done: { at: 1, note: '' } }, null)).toBe(null)
+    expect(tabWaitText({ done: null }, null)).toBe(null)
+  })
+
+  test("the reply's closing line shows even without done, and wins over the note", async () => {
+    const reply = 'The session for #32259 has started.\n\nNothing for you to do yet.\n\nkeep open: waiting for #32259 READY\n'
+    expect(tabWaitText({ done: null }, reply)).toBe('Waiting for #32259 READY')
+    expect(tabWaitText({ done: { at: 1, note: 'keep open: waiting for orchestrator' } }, reply)).toBe('Waiting for #32259 READY')
+    expect(tabWaitText({ done: null }, 'Done.\n\n**keep open:** `waiting for story`')).toBe('Waiting for story')
+    expect(tabWaitText({ done: null }, '> Close me')).toBe('Close me')
+    // Only the closing line counts: one mid-reply is stale by the end.
+    expect(tabWaitText({ done: null }, 'keep open: waiting for #1\n\nAll merged.')).toBe(null)
+    expect(tabWaitText({ done: { at: 1, note: 'keep open: waiting for orchestrator' } }, 'Answered your question.')).toBe('Waiting for orchestrator')
+    expect(tabWaitText({ done: null }, 'keep it open while I look')).toBe(null)
+    expect(tabWaitText({ done: null }, `keep open: ${'x'.repeat(200)}`)!.length).toBeLessThanOrEqual(TAB_TEXT_MAX)
+  })
+
+  test("the last reply is the main thread's newest text", async () => {
+    const rec = (o: object) => JSON.stringify(o)
+    const transcript = [
+      rec({ type: 'assistant', message: { content: [{ type: 'text', text: 'first' }] } }),
+      rec({ type: 'assistant', message: { content: [{ type: 'text', text: 'keep open: waiting for #2' }] } }),
+      rec({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Bash', input: {} }] } }),
+      rec({ type: 'assistant', isSidechain: true, message: { content: [{ type: 'text', text: 'subagent' }] } }),
+      rec({ type: 'user', message: { content: 'ok' } }),
+      '{broken',
+      '',
+    ].join('\n')
+    expect(lastReplyOf(transcript)).toBe('keep open: waiting for #2')
+    expect(lastReplyOf('')).toBe(null)
   })
 
   test('the attention event is a Claude Notification hook input for wtcli', async () => {
-    expect(wtAttentionArgv()).toEqual(['wtcli.exe', 'agent-hook', '--cli-source', 'claude', '--event', 'agent.notification'])
-    expect(JSON.parse(wtAttentionInput('s-1', 'C:\\repo', ORCHESTRATOR_WAIT))).toEqual({
+    expect(wtAttentionArgv('C:\\IT\\wtcli.exe')).toEqual(['C:\\IT\\wtcli.exe', 'agent-hook', '--cli-source', 'claude', '--event', 'agent.notification'])
+    expect(JSON.parse(wtAttentionInput('s-1', 'C:\\repo', 'Waiting for orchestrator'))).toEqual({
       session_id: 's-1',
       cwd: 'C:\\repo',
       hook_event_name: 'Notification',
-      notification_type: 'idle_prompt',
       message: 'Waiting for orchestrator',
     })
   })

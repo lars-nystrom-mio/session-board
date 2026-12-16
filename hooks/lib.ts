@@ -1371,27 +1371,80 @@ export function boardStatus(board: Board, input: Record<string, unknown>, now: n
 
 // ---- Intelligent Terminal ----------------------------------------------------
 
-// A story session that reached `ready` stays open for its orchestrator's next
-// message (deliver's `keep open: waiting for orchestrator`). Intelligent
-// Terminal's own Stop hook shows it as idle, like a finished one.
-export const ORCHESTRATOR_WAIT = 'Waiting for orchestrator'
+// A session that stops but still waits for something says so in a closing
+// line, `keep open: <what it waits for>` or `close me: …` (the deliver and
+// orchestrate skills end each turn that way, and use the same words in the
+// `done` note). Intelligent Terminal's own Stop hook shows every stopped
+// session as idle, so the tab would read "Inaktiv" either way; this is the
+// text the tab shows instead.
+export const TAB_TEXT_MAX = 80
+const WAIT_LINE = /^(keep open|close me)\s*:?\s*(.*)$/i
 
-export function waitsForOrchestrator(board: Pick<Board, 'done'>): boolean {
-  return /waiting for (the )?orchestrator/i.test(board.done?.note ?? '')
+// One line as the model wrote it, without the markdown around it.
+function waitLineOf(line: string): string | null {
+  const plain = line
+    .replace(/\*\*|__|`/g, '')
+    .replace(/^[\s>*-]+/, '')
+    .trim()
+  const m = WAIT_LINE.exec(plain)
+  if (!m) return null
+  const rest = (m[2] ?? '').replace(/^[\s:—–-]+/, '').trim()
+  const keep = /^keep/i.test(m[1] ?? '')
+  const text = keep ? (rest ? rest.charAt(0).toUpperCase() + rest.slice(1) : 'Keep open') : rest ? `Close me: ${rest}` : 'Close me'
+  return clip(text, TAB_TEXT_MAX)
+}
+
+// The last reply's closing line wins, since it is newer than any `done` note;
+// a reply without one falls back to the note while `done` stands.
+export function tabWaitText(board: Pick<Board, 'done'>, lastReply: string | null): string | null {
+  const last = (lastReply ?? '')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .pop()
+  const fromReply = last ? waitLineOf(last) : null
+  if (fromReply) return fromReply
+  return board.done?.note ? waitLineOf(board.done.note) : null
+}
+
+// The text of the main thread's newest reply in a transcript, or null.
+export function lastReplyOf(transcript: string): string | null {
+  const lines = transcript.split('\n')
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i]
+    if (!line || !line.includes('"assistant"')) continue
+    try {
+      const rec = JSON.parse(line) as { type?: string; isSidechain?: boolean; message?: { content?: unknown } }
+      if (rec.type !== 'assistant' || rec.isSidechain) continue
+      const content = rec.message?.content
+      const text = Array.isArray(content)
+        ? content
+            .filter((c): c is { type: 'text'; text: string } => !!c && typeof c === 'object' && c.type === 'text' && typeof c.text === 'string')
+            .map((c) => c.text)
+            .join('\n')
+        : typeof content === 'string'
+          ? content
+          : ''
+      if (text.trim()) return text
+    } catch {}
+  }
+  return null
 }
 
 // Intelligent Terminal reads its sidebar state from `wtcli agent-hook`, fed a
 // Claude Code hook's stdin. A Notification shows as Attention with its message.
-export function wtAttentionArgv(): string[] {
-  return ['wtcli.exe', 'agent-hook', '--cli-source', 'claude', '--event', 'agent.notification']
+// `wtcli` must be the path IT puts in WTCLI_PATH: the bare name is an MSIX
+// alias that Bun's spawn can't run.
+export function wtAttentionArgv(wtcli: string): string[] {
+  return [wtcli, 'agent-hook', '--cli-source', 'claude', '--event', 'agent.notification']
 }
 
+// No notification_type: IT drops an `idle_prompt` one and leaves the tab idle.
 export function wtAttentionInput(sessionId: string, cwd: string, message: string): string {
   return JSON.stringify({
     session_id: sessionId,
     cwd,
     hook_event_name: 'Notification',
-    notification_type: 'idle_prompt',
     message,
   })
 }
