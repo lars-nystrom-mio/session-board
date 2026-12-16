@@ -161,6 +161,16 @@ A `done` note that starts `close me:` or `keep open:` shows on the badge
 (`doneWord` in the page), so a done session that still waits for an orchestrator
 doesn't read as finished. An `add` may carry `origin`, the work item a follow-up
 came from (`check_origin`); it is a label on the queue row and decides nothing.
+Intelligent Terminal shows every stopped session as idle. So 4 s after a main
+turn ends (`sendTabWait`, from `turn.complete`: a plugin's `classic.Stop` never
+runs), the hooks send `wtcli agent-hook` a Notification, and the tab reads
+Attention with the reply's closing `keep open:`/`close me:` line, or else the
+`done` note's (`tabWaitText`). They run `WTCLI_PATH`, which IT sets in its
+panes: Bun can't spawn the `wtcli.exe` app alias. Outside IT nothing is sent.
+IT ignores a Notification whose `notification_type` is `idle_prompt`, and
+`agent.session.renamed` from a Claude source; the tab title is the console
+title Claude Code sets, so the queue names the sessions it starts with
+`claude -n` (`session_name` in `serve.py`: `Deliver #32259 · SupplyChainFulfilment`).
 
 The status file keeps two axes apart: `state` is the activity the hooks
 observe, `done` is the task status only the model sets. A prompt after `done`
