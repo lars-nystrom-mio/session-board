@@ -64,6 +64,9 @@ install it and how to serve the page. This file is for working on it.
   sessions in a sandbox write through a mount. Those are untrusted: `defang()`
   cleans each one before anything renders it, because the page puts some
   fields into HTML unescaped. The server never reads `sandboxed/`.
+  `remote/` holds one file per build on another machine, written by whatever
+  started it, never by the hooks or the server (README, "Remote runs").
+  `runFrom` checks each one, since their text comes from outside.
   After each poll `noteTransitions` compares with the previous one and raises
   a desktop notification (`notify`) for a wait it saw begin (once per
   `waiting.since`, which a plan gate keeps through short turns), never for one

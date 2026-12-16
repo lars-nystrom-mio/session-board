@@ -550,8 +550,8 @@ class Handler(SimpleHTTPRequestHandler):
         path = self.path.split("?")[0]
         if path == "/api/queue":
             return self.send_json(200, self.queue.view(known_projects(self.board)))
-        if path == "/sandboxed/" and not (self.board / "sandboxed").is_dir():
-            # The page asks every 2 s and most boards have none: answer 404 without logging it.
+        if path in ("/sandboxed/", "/remote/") and not (self.board / path.strip("/")).is_dir():
+            # The page asks every 2 s and most boards have neither: answer 404 without logging it.
             self.send_response_only(404)
             self.send_header("Content-Length", "0")
             self.end_headers()
