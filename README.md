@@ -147,7 +147,8 @@ next reload. It adds a **queue** form to the header: pick a project, type a work
 item number, and the item joins the queue. When the project has a free slot, the
 server opens `claude "deliver #1234"` in that folder in a new terminal tab:
 Intelligent Terminal (`wtai`) when installed, else Windows Terminal (`wt`), else
-a new console window. `--terminal` sets the order (`wtai,wt`). The session shows up as a
+a new console window. `--terminal` sets the order (`wtai,wt`), and can name
+[wmux](#wmux) too. The session shows up as a
 tile like any other, with the work item on it from the start.
 
 A project runs one queued item at a time unless you raise its limit with the
@@ -200,6 +201,25 @@ the `#` so the tile can read the number before the skill runs); `--port` and
 profile named by `--wt-profile` (`PowerShell`); without one it gets the plain
 console icon. Started from a Claude session, the server drops the `NO_COLOR=1`
 that Claude's shell sets, so sessions it starts keep their colors.
+
+#### wmux
+
+With `--terminal wmux,wt`, sessions open in [wmux](https://github.com/amirlehmam/wmux),
+a Windows terminal with its tabs in a sidebar on the left:
+
+- Each session gets its own workspace, a row in the sidebar named after its task
+  (`Deliver #1234 · MyProject`). A queued one opens in the background; an empty
+  one comes to the front.
+- The row carries a pill with what the board knows: **Needs you**, **Plan ready**,
+  the reported step (`3/7 Reviewing`), **Waiting** (for its orchestrator) or
+  **Done**. Any interactive session in a wmux terminal gets it, not only the queue's.
+- **show in wmux** in a session's drawer brings its terminal to the front.
+- The terminal closes when the session ends normally, and stays open on an error.
+
+The server starts wmux if it isn't running, which can take half a minute; the
+queue list doesn't update meanwhile. wmux must use PowerShell as its default
+shell. For wmux's own working and waiting marks, turn on its hooks under
+**Settings → General**.
 
 To have the server run from logon, independent of any Claude session, register
 it as a scheduled task for your user. It has to run only while you're logged on,

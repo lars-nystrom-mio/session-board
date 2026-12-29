@@ -10,7 +10,7 @@ import uuid
 from functools import partial
 from pathlib import Path
 
-from serve import GONE_MS, KEEP_ENDED, MACHINE_STALE_MS, ORCHESTRATE_MS, ORCHESTRATE_PROMPT, START_MS, Handler, Queue, Server, advance, check_launch, child_env, find_terminal, known_projects, launch_command, memory_hold, newest_machine, outside_sessions, same_origin, slot_free, trim
+from serve import WmuxTimeout, GONE_MS, KEEP_ENDED, MACHINE_STALE_MS, ORCHESTRATE_MS, ORCHESTRATE_PROMPT, START_MS, Handler, Queue, Server, advance, check_launch, child_env, find_terminal, find_wmux, focus_wmux, known_projects, launch_command, launch_wmux, memory_hold, newest_machine, outside_sessions, same_origin, session_name, slot_free, trim, wmux, wmux_line
 
 
 def write_session(board: Path, sid: str, **fields) -> None:
@@ -213,6 +213,130 @@ def board(**fields) -> dict:
     return {"state": "idle", "updatedAt": 1_000_000, "stateSince": 1_000_000, "crons": [], "shells": [], "done": None, **fields}
 
 
+class FakeWmux:
+    """Stands in for wmux's CLI: records each command and answers like it."""
+
+    def __init__(self, refuse=(), empty_workspaces=0):
+        self.calls, self.shown, self.refuse, self.empty = [], 0, dict(refuse), empty_workspaces
+
+    def __call__(self, exe, *args):
+        self.calls.append(args)
+        if self.refuse.get(args[0], 0) > 0:
+            self.refuse[args[0]] -= 1
+            raise OSError(f"wmux {args[0]}: refused")
+        if args[0] == "new-workspace" and self.empty > 0:
+            self.empty -= 1
+            return {"ok": True}
+        return {"new-workspace": {"workspaceId": "ws-1"}, "current-workspace": {"id": "ws-1", "surfaceId": "surf-1"},
+                "agent": {"agentId": "a", "surfaceId": "surf-1"}}.get(args[0], {})
+
+    def show(self, exe):
+        self.shown += 1
+
+    def names(self):
+        return [c[0] for c in self.calls]
+
+
+class Wmux(unittest.TestCase):
+    def launch(self, fake, prompt="deliver #1234"):
+        with mock.patch("serve.time.sleep"):
+            launch_wmux("wmux.exe", "claude", "C:\\Mio.Orders.API", prompt, "sid", fake, fake.show)
+
+    def test_a_queued_session_gets_a_named_workspace_in_the_background(self):
+        fake = FakeWmux()
+        self.launch(fake)
+        self.assertEqual(fake.calls[1], ("new-workspace", "--title", "Deliver #1234 · Orders", "--cwd", "C:\\Mio.Orders.API", "--panes", "1"))
+        self.assertEqual(fake.calls[2][:5], ("agent", "spawn", "--workspace", "ws-1", "--cwd"))
+        self.assertIn("'--session-id' 'sid' '-n' 'Deliver #1234 · Orders' 'deliver #1234'", fake.calls[2][-1])
+        self.assertEqual((len(fake.calls), fake.shown), (3, 0))
+
+    def test_an_empty_session_is_named_after_its_project_and_comes_forward(self):
+        fake = FakeWmux()
+        self.launch(fake, prompt="")
+        self.assertEqual(fake.calls[1][2], "Orders")
+        self.assertEqual(fake.names()[-3:], ["current-workspace", "select-workspace", "focus-surface"])
+        self.assertEqual(fake.shown, 1)
+
+    def test_starts_wmux_and_waits_until_its_window_answers(self):
+        fake = FakeWmux(refuse={"ping": 1, "new-workspace": 2}, empty_workspaces=1)
+        self.launch(fake)
+        self.assertEqual(fake.shown, 1)
+        self.assertEqual(fake.names()[-2:], ["new-workspace", "agent"])
+        self.assertEqual(fake.names().count("agent"), 1)
+
+    def test_gives_up_when_wmux_never_comes_up(self):
+        fake = FakeWmux(refuse={"ping": 99, "new-workspace": 99})
+        with mock.patch("serve.WMUX_START_S", 0), self.assertRaisesRegex(OSError, "didn't come up"):
+            self.launch(fake)
+        self.assertNotIn("agent", fake.names())
+
+    def test_a_request_that_timed_out_is_not_sent_again(self):
+        def slow(exe, *args):
+            calls.append(args[0])
+            if args[0] == "new-workspace":
+                raise WmuxTimeout("wmux new-workspace: timed out after 40000ms")
+            return {}
+        calls = []
+        with self.assertRaises(WmuxTimeout):
+            launch_wmux("wmux.exe", "claude", "C:\\r", "deliver #1", "sid", slow, lambda exe: None)
+        self.assertEqual(calls, ["ping", "new-workspace"])
+        late = mock.Mock(returncode=1, stdout=b"", stderr=b"Error: workspace.create timed out after 40000ms")
+        with self.assertRaises(WmuxTimeout):
+            wmux("wmux.exe", "new-workspace", run=lambda *a, **k: late)
+
+    def test_a_failed_start_leaves_no_empty_workspace(self):
+        fake = FakeWmux(refuse={"agent": 1})
+        with self.assertRaisesRegex(OSError, "agent"):
+            self.launch(fake)
+        self.assertEqual(fake.calls[-1], ("close-workspace", "ws-1"))
+
+    def test_focus_selects_the_terminal_and_its_workspace(self):
+        fake = FakeWmux()
+        focus_wmux("wmux.exe", "surf-1", fake, fake.show)
+        self.assertEqual(fake.calls[1:], [("select-workspace", "ws-1"), ("focus-surface", "surf-1")])
+        self.assertEqual(fake.shown, 1)
+
+    def test_focus_refuses_a_closed_terminal(self):
+        fake = FakeWmux(refuse={"current-workspace": 1})
+        with self.assertRaises(OSError):
+            focus_wmux("wmux.exe", "surf-1", fake, fake.show)
+        self.assertEqual((fake.names(), fake.shown), (["current-workspace"], 0))
+
+    def test_the_line_is_safe_in_powershell(self):
+        line = wmux_line("C:\\bin\\claude.exe", "it's; $(x)\nand \u2019more", "sid")
+        self.assertTrue(line.startswith("C:\\bin\\claude.exe '--session-id' 'sid' 'it''s; $(x) and \u2019\u2019more'; if ("), line)
+        self.assertNotIn("\n", line)
+        self.assertTrue(wmux_line("C:\\a b\\claude.exe", "", "sid").startswith("& 'C:\\a b\\claude.exe' '--session-id' 'sid'; if ("))
+
+    def test_find_wmux_where_its_installer_puts_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertIsNone(find_wmux({"LOCALAPPDATA": tmp}))
+            exe = Path(tmp) / "Programs" / "wmux" / "wmux.exe"
+            exe.parent.mkdir(parents=True)
+            exe.touch()
+            self.assertEqual(find_wmux({"LOCALAPPDATA": tmp}), str(exe))
+        self.assertIsNone(find_wmux({}))
+
+    def test_the_cli_runs_outside_any_wmux_terminal_and_reports_errors(self):
+        seen = {}
+        def run(argv, env, **_):
+            seen.update(argv=argv, env=env)
+            return mock.Mock(returncode=seen.get("code", 0), stdout=b'{"workspaceId": "ws-1"}', stderr=b"nope")
+        exe = os.path.join("C:", "w", "wmux.exe")
+        with mock.patch.dict(os.environ, {"WMUX_SURFACE_ID": "surf-x"}):
+            self.assertEqual(wmux(exe, "new-workspace", run=run), {"workspaceId": "ws-1"})
+        self.assertEqual(seen["argv"], [exe, os.path.join("C:", "w", "resources", "cli", "wmux.js"), "new-workspace"])
+        self.assertNotIn("WMUX_SURFACE_ID", seen["env"])
+        self.assertEqual(seen["env"]["ELECTRON_RUN_AS_NODE"], "1")
+        seen["code"] = 1
+        with self.assertRaisesRegex(OSError, "wmux ping: nope"):
+            wmux(exe, "ping", run=run)
+
+    def test_session_name(self):
+        self.assertEqual(session_name("C:\\r\\Mio.SupplyChainFulfilment.API", "deliver #32259"), "Deliver #32259 · SupplyChainFulfilment")
+        self.assertEqual(session_name("C:\\r\\x", " "), "")
+
+
 class SlotFree(unittest.TestCase):
     now = 1_000_000
 
@@ -367,6 +491,22 @@ class QueueActions(unittest.TestCase):
 
     def add(self, n):
         return self.queue.act({"action": "add", "workItem": str(n), "cwd": self.repo}, self.projects)
+
+    def test_focus_takes_the_terminal_from_the_status_file(self):
+        shown = []
+        self.queue.focus = shown.append
+        in_wmux, outside, bad = (str(uuid.uuid4()) for _ in range(3))
+        write_session(self.board, in_wmux, wmux="surf-12345678-ab")
+        write_session(self.board, outside, wmux=None)
+        write_session(self.board, bad, wmux="--help")
+        self.assertEqual(self.queue.act({"action": "focus", "sessionId": in_wmux}, []), {"sessionId": in_wmux})
+        for sid in (outside, bad, str(uuid.uuid4()), "../queue", None):
+            with self.subTest(sid=sid), self.assertRaises(ValueError):
+                self.queue.act({"action": "focus", "sessionId": sid}, [])
+        self.assertEqual(shown, ["surf-12345678-ab"])
+        self.queue.focus = mock.Mock(side_effect=OSError("gone"))
+        with self.assertRaisesRegex(ValueError, "gone"):
+            self.queue.act({"action": "focus", "sessionId": in_wmux}, [])
 
     def test_save_retries_a_refused_rename_and_cleans_up_when_it_gives_up(self):
         real = os.replace

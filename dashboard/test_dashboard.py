@@ -376,6 +376,34 @@ class MessagesView(unittest.TestCase):
         self.assertIn('copied', icon.get_attribute('class'))
         self.assertEqual(icon.locator('svg').count(), 1)  # the icon stays, no text replaces it
 
+    def test_a_session_in_wmux_can_be_brought_to_the_front(self):
+        posts, answer = [], {'status': 200, 'json': {'sessionId': B}}
+        queue = {'prompt': 'deliver #{id}', 'maxSessions': 4, 'held': None, 'projects': [], 'items': []}
+        def api(route):
+            if route.request.method == 'POST':
+                posts.append(route.request.post_data_json)
+                return route.fulfill(**answer)
+            route.fulfill(json=queue)
+        def status(route):
+            route.fulfill(json={**route.fetch().json(), 'wmux': 'surf-1'})
+        self.page.route('**/api/queue', api)
+        self.page.route(f'**/sessions/{B}.json', status)
+        self.page.reload()
+        self.page.wait_for_function('queueServed === true')
+        self.tile(A).click()
+        self.settled()
+        self.assertEqual(self.page.locator('[data-focus]').count(), 0)  # not in wmux
+        self.page.keyboard.press('Escape')
+        self.page.evaluate(f"openDrawer('{B}')")
+        self.settled()
+        button = self.page.locator('[data-focus]')
+        button.click()
+        self.page.wait_for_function("!document.querySelector('[data-focus]').disabled")
+        self.assertEqual(posts, [{'action': 'focus', 'sessionId': B}])
+        answer.update(status=400, json={'error': 'gone'})
+        button.click()
+        self.page.wait_for_function("document.querySelector('[data-focus]').textContent.includes('gone')")
+
     def test_a_plan_shows_above_its_orchestrator_with_each_items_session(self):
         plan = self.page.locator('.plan', has=self.page.locator('.p-by', has_text='orchestrate 24190'))
         self.assertIn('Waiting for your go and 1 answer', plan.locator('.p-gate').inner_text())

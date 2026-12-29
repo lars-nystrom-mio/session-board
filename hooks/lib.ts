@@ -129,6 +129,9 @@ export type Board = {
   // that loads later can tell how long the session has been quiet. A fresh
   // board has it as null, which tells the page its hooks write it.
   lastToolEnd?: number | null
+  // The wmux terminal the session runs in (its WMUX_SURFACE_ID), which the
+  // server's "focus" brings to the front. Null outside wmux.
+  wmux?: string | null
 }
 
 // A session's cost at the start of a local day: `day` is YYYY-MM-DD in this
@@ -1394,6 +1397,36 @@ export function wtAttentionInput(sessionId: string, cwd: string, message: string
     notification_type: 'idle_prompt',
     message,
   })
+}
+
+// ---- wmux --------------------------------------------------------------------
+
+export const PILL_MAX = 16 // wmux cuts a pill's text here
+
+export type Pill = { text: string; color: string }
+
+// The pill on the session's row in wmux's sidebar: what wmux can't see for
+// itself. Whether Claude is working is wmux's own to show. The step goes first,
+// so that a long phase is what gets cut.
+export function wmuxPill(board: Pick<Board, 'state' | 'waiting' | 'done' | 'progress'>): Pill | null {
+  if (board.state === 'ended') return null
+  if (board.waiting) return { text: board.waiting.kind === 'plan' ? 'Plan ready' : 'Needs you', color: 'pink' }
+  if (board.state === 'idle') {
+    if (!board.done) return null
+    return waitsForOrchestrator(board) ? { text: 'Waiting', color: 'amber' } : { text: 'Done', color: 'green' }
+  }
+  const p = board.progress
+  if (!p) return null
+  const step = p.step === null ? '' : p.of === null ? `step ${p.step}` : `${p.step}/${p.of}`
+  const text = [step, p.phase].filter(Boolean).join(' ') || `#${p.workItem}`
+  const chars = [...text]
+  return { text: chars.length > PILL_MAX ? `${chars.slice(0, PILL_MAX - 1).join('')}…` : text, color: 'blue' }
+}
+
+// `node` and `cli` are what wmux puts in WMUX_NODE and WMUX_CLI. The CLI acts
+// on the workspace of the terminal it runs in.
+export function wmuxPillArgv(node: string, cli: string, pill: Pill | null): string[] {
+  return pill ? [node, cli, 'set-indicator', '--text', pill.text, '--color', pill.color] : [node, cli, 'clear-indicator']
 }
 
 // ---- Plans ------------------------------------------------------------------

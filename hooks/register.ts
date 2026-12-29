@@ -68,6 +68,8 @@ import {
   workItemOf,
   ORCHESTRATOR_WAIT,
   waitsForOrchestrator,
+  wmuxPill,
+  wmuxPillArgv,
   wtAttentionArgv,
   wtAttentionInput,
 } from './lib'
@@ -76,6 +78,7 @@ const HEARTBEAT_MS = 5_000
 const SLOW_EVERY = 6 // heartbeats between usage/branch refreshes (30 s)
 const WRITE_DELAY_MS = 250
 const MEMORY_EVERY = 12 // heartbeats between memory samples (60 s)
+const PILL_MAX_FAILURES = 3 // in a row, then the session leaves wmux's pill alone
 const MEMORY_MAX_FAILURES = 3 // then the session stops sampling (no PowerShell, not Windows)
 
 // Lists the session's claude.exe and every process under it, with their memory,
@@ -194,6 +197,50 @@ async function flush($: EngineInterface) {
       hasWarned = true
       $.ui.toast(`session-board: cannot write ${file}: ${String(err)}`)
     }
+  }
+  void showPill($)
+}
+
+// wmux's CLI, when the session runs in one of its terminals.
+let wmuxCli: { node: string; cli: string; env: Record<string, string> } | null = null
+let pillShown: string | null = null
+let pillFailures = 0
+let isPillBusy = false
+
+// A headless claude that a session starts inherits the terminal's variables,
+// and must not write over that session's pill.
+async function findWmux($: EngineInterface, interactive: boolean): Promise<string | null> {
+  wmuxCli = null
+  pillShown = null
+  pillFailures = 0
+  const surface = interactive ? await $.env.get('WMUX_SURFACE_ID') : undefined
+  const node = await $.env.get('WMUX_NODE')
+  const cli = await $.env.get('WMUX_CLI')
+  if (!surface) return null
+  // WMUX_NODE can be wmux.exe itself, which is Node only with this set.
+  const isElectron = await $.env.get('WMUX_NODE_ELECTRON')
+  if (node && cli) wmuxCli = { node, cli, env: isElectron ? { ELECTRON_RUN_AS_NODE: '1' } : {} }
+  return surface
+}
+
+// Runs the CLI only when the pill changes. A change that comes while it runs,
+// or a failed call, is picked up by the next write, at most a heartbeat later.
+async function showPill($: EngineInterface) {
+  if (!board || !wmuxCli || isPillBusy || pillFailures >= PILL_MAX_FAILURES) return
+  const pill = wmuxPill(board)
+  const key = JSON.stringify(pill)
+  if (key === pillShown) return
+  isPillBusy = true
+  try {
+    const run = await $.process.run(wmuxPillArgv(wmuxCli.node, wmuxCli.cli, pill), { env: wmuxCli.env, timeoutMs: 5_000 })
+    if (run.exitCode === 0) {
+      pillShown = key
+      pillFailures = 0
+    } else pillFailures++
+  } catch {
+    pillFailures++
+  } finally {
+    isPillBusy = false
   }
 }
 
@@ -425,6 +472,9 @@ async function init($: EngineInterface, cwd: string, interactive: boolean, reaso
   }
   board.cwd = cwd
   board.interactive = interactive
+  try {
+    board.wmux = await findWmux($, interactive)
+  } catch {}
   board.tools = []
   board.prs ??= []
   board.tabTitle ??= null

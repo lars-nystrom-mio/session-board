@@ -141,6 +141,10 @@ install it and how to serve the page. This file is for working on it.
   against DNS rebinding; a session's `curl 127.0.0.1:<port>` still passes. Memory pressure in the newest `machine`
   sample holds new starts (`memory_hold`, with hysteresis); the page's strip
   turns orange at the same marks, kept in step by hand (`RAM_HIGH_PCT`).
+  In wmux (`launch_wmux`) a session is two CLI calls, `new-workspace` and
+  `agent spawn`; the CLI is `resources/cli/wmux.js` run by `wmux.exe` as Node.
+  `focus` takes a session id, reads the terminal from that session's status file
+  (`wmux`, its `WMUX_SURFACE_ID`) and never one from the request.
   Under `pythonw.exe` (the `SessionBoard` scheduled task in the README) it has
   no stdout/stderr, so `log_to_file` sends them to `log_path`, `board-server.log`
   beside the board folder so it isn't served, which `CappedLog` keeps under
@@ -164,6 +168,11 @@ The status file keeps two axes apart: `state` is the activity the hooks
 observe, `done` is the task status only the model sets. A prompt after `done`
 leaves it standing; only `board_status working` clears it. The tile shows a
 **✓ Done** badge (with `+N` prompts since) beside the activity.
+
+In a wmux terminal the hooks also show a pill on the session's sidebar row
+(`wmuxPill` in `lib.ts`, `showPill` after each write, only when it changed).
+Headless sessions leave it alone: they inherit the variables of the terminal
+whose session started them.
 
 `board_status` also takes progress: `phase`, `step` and `of`, `workItem`.
 A call without `status` only sets `progress` (`boardStatus` and `progressOf`
