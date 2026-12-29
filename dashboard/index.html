@@ -855,6 +855,7 @@ function defang(raw) {
   for (const p of b.prs) for (const k of ['approved', 'merged']) if (!Number.isFinite(p[k])) delete p[k]
   delete b.memory
   delete b.machine
+  delete b.wmux
   b.sandboxed = true
   return b
 }
@@ -2134,6 +2135,9 @@ function cacheDrawerText(s) {
   return `${at} ${esc(clock(c.until))} · last used ${esc(clock(s.cache.at))} (${ttl})`
 }
 
+// The server can bring a live session's wmux terminal to the front.
+const canFocus = (s) => !!(queueServed && s.wmux && !s.sandboxed && s.state !== 'ended' && !isStale(s))
+
 function drawerHtml(s) {
   const out = []
   out.push(`<h3>Session</h3><dl class="kv">
@@ -2150,7 +2154,8 @@ function drawerHtml(s) {
   </dl>
   ${s.sandboxed
     ? '<p class="note">Runs in a sandbox: resume it there, not on this PC.</p>'
-    : `<button class="copy" data-copy="claude --resume ${esc(s.sessionId)}">copy  claude --resume ${esc(s.sessionId.slice(0, 8))}…</button>`}`)
+    : `<button class="copy" data-copy="claude --resume ${esc(s.sessionId)}">copy  claude --resume ${esc(s.sessionId.slice(0, 8))}…</button>`}${canFocus(s) ? `
+  <button class="copy" data-focus="${esc(s.sessionId)}">show in wmux</button>` : ''}`)
 
   if (s.memory) {
     const m = s.memory
@@ -2272,6 +2277,8 @@ document.addEventListener('click', async (e) => {
   if (groupBtn) return setGroup(groupBtn.dataset.groupBy)
   const themeBtn = e.target.closest('[data-theme-pick]')
   if (themeBtn) return setTheme(themeBtn.dataset.themePick)
+  const focusBtn = e.target.closest('[data-focus]')
+  if (focusBtn) return void focusSession(focusBtn)
   const add = e.target.closest('[data-new-session]')
   if (add) return void openSession(add.dataset.newSession, add)
   const head = e.target.closest('[data-group-toggle]')
@@ -2357,6 +2364,18 @@ async function openSession(cwd, button) {
     say(`opened a session in ${name}`)
   } catch (err) {
     say(err.message, true)
+  } finally {
+    button.disabled = false
+  }
+}
+
+async function focusSession(button) {
+  button.disabled = true
+  try {
+    await postQueue({ action: 'focus', sessionId: button.dataset.focus })
+    button.textContent = 'show in wmux'
+  } catch (err) {
+    button.textContent = `show in wmux: ${err.message}`
   } finally {
     button.disabled = false
   }

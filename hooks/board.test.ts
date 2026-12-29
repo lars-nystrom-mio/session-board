@@ -1,5 +1,5 @@
 import { describe, expect, mock, test } from 'claude-code/testing'
-import { STALE_BOARD_MS, removeScript, staleBoards, clip, clipLines, promptParts, promptLine, costDayOf, localDay, addMessage, crossSessionMessage, peerNotice, sendTarget, MAX_MESSAGES, boardStatus, progressOf, progressText, boardPlan, planWaiting, plannedWork, pruneShells, shellReported, shellToolDone, SHELL_MAX_MS, addPrs, maskSecrets, markPrs, prStatusesOf, adoOrgOf, cronFired, cronToolDone, nextCronMatch, pruneCrons, CRON_EXPIRY_MS, WAKEUP_ID, adoPrLink, adoPrLookupOf, adoPrShowArgv, adoRepoOf, cacheTtlOf, stepSeen, streamed, toolEndSeen, childLabel, deriveState, freshBoard, memoryOf, parseMachine, parseProbe, prLinksOf, prsOfTool, pushEvent, projectDirName, scansForPrs, sessionTitleOf, slashCommand, housekeepingCommand, summarize, toolLabel, trimAgents, workItemOf, skillTakesWorkItem, skillWorkItem, skillRulesOf, DEFAULT_SKILL_RULES, MAX_AGENTS, MAX_EVENTS, MEMORY_HISTORY, type ProcRec, ORCHESTRATOR_WAIT, waitsForOrchestrator, wtAttentionArgv, wtAttentionInput } from './lib'
+import { STALE_BOARD_MS, removeScript, staleBoards, clip, clipLines, promptParts, promptLine, costDayOf, localDay, addMessage, crossSessionMessage, peerNotice, sendTarget, MAX_MESSAGES, boardStatus, progressOf, progressText, boardPlan, planWaiting, plannedWork, pruneShells, shellReported, shellToolDone, SHELL_MAX_MS, addPrs, maskSecrets, markPrs, prStatusesOf, adoOrgOf, cronFired, cronToolDone, nextCronMatch, pruneCrons, CRON_EXPIRY_MS, WAKEUP_ID, adoPrLink, adoPrLookupOf, adoPrShowArgv, adoRepoOf, cacheTtlOf, stepSeen, streamed, toolEndSeen, childLabel, deriveState, freshBoard, memoryOf, parseMachine, parseProbe, prLinksOf, prsOfTool, pushEvent, projectDirName, scansForPrs, sessionTitleOf, slashCommand, housekeepingCommand, summarize, toolLabel, trimAgents, workItemOf, skillTakesWorkItem, skillWorkItem, skillRulesOf, DEFAULT_SKILL_RULES, MAX_AGENTS, MAX_EVENTS, MEMORY_HISTORY, type ProcRec, ORCHESTRATOR_WAIT, waitsForOrchestrator, wtAttentionArgv, wtAttentionInput, PILL_MAX, wmuxPill, wmuxPillArgv } from './lib'
 
 describe('summaries', () => {
   test('a tool call becomes one short line', async () => {
@@ -1510,4 +1510,78 @@ describe('Intelligent Terminal', () => {
       message: 'Waiting for orchestrator',
     })
   })
+})
+
+describe('wmux', () => {
+  const base = { state: 'running' as const, waiting: null, done: null, progress: null }
+  const progress = { at: 1, phase: 'Reviewing', step: 3, of: 7, workItem: null }
+
+  test('the pill says what the board knows and wmux does not', async () => {
+    expect(wmuxPill(base)).toBe(null)
+    expect(wmuxPill({ ...base, progress })?.text).toBe('3/7 Reviewing')
+    expect(wmuxPill({ ...base, progress: { ...progress, phase: '', step: null, of: null, workItem: '25229' } })?.text).toBe('#25229')
+    expect(wmuxPill({ ...base, progress, waiting: { kind: 'question', detail: '', since: 1 } })?.text).toBe('Needs you')
+    expect(wmuxPill({ ...base, waiting: { kind: 'plan', detail: '', since: 1 } })?.text).toBe('Plan ready')
+    // An idle session may have stopped mid-way, so its last step says nothing.
+    expect(wmuxPill({ ...base, state: 'idle', progress })).toBe(null)
+    expect(wmuxPill({ ...base, state: 'idle', done: { at: 1, note: '' } })?.text).toBe('Done')
+    expect(wmuxPill({ ...base, state: 'idle', done: { at: 1, note: 'keep open: waiting for orchestrator' } })?.text).toBe('Waiting')
+    expect(wmuxPill({ ...base, done: { at: 1, note: '' } })).toBe(null)
+    expect(wmuxPill({ ...base, state: 'ended', done: { at: 1, note: '' } })).toBe(null)
+  })
+
+  test('a long phase is cut and the step is kept', async () => {
+    const text = wmuxPill({ ...base, progress: { ...progress, phase: 'Waiting on the pipeline' } })?.text ?? ''
+    expect([...text].length).toBe(PILL_MAX)
+    expect(text).toBe('3/7 Waiting on …')
+  })
+
+  test('the CLI call', async () => {
+    expect(wmuxPillArgv('node', 'wmux.js', { text: 'Done', color: 'green' })).toEqual(['node', 'wmux.js', 'set-indicator', '--text', 'Done', '--color', 'green'])
+    expect(wmuxPillArgv('node', 'wmux.js', null)).toEqual(['node', 'wmux.js', 'clear-indicator'])
+  })
+
+  for (const { name, isInteractive, failures } of [
+    { name: 'a session shows its pill once per change', isInteractive: true, failures: 0 },
+    { name: 'a headless session leaves the pill alone', isInteractive: false, failures: 0 },
+    { name: 'a session keeps trying while wmux does not answer', isInteractive: true, failures: 5 },
+  ]) {
+    test(name, async ($, on) => {
+      let failing = failures
+      const clock = mock.clock(on, { now: 1_000 })
+      mock.env(on, { SESSION_BOARD_DIR: '/board', WMUX_SURFACE_ID: 'surf-1', WMUX_NODE: 'node', WMUX_CLI: 'wmux.js' })
+      const files = new Map<string, string>()
+      const calls: string[][] = []
+      on('session.id', () => ({ value: 's1' }))
+      on('session.start', (_$, e) => ({ cwd: e.cwd }))
+      on('fs.exists', (_$, e) => ({ value: files.has(e.path) }))
+      on('fs.read', (_$, e) => ({ value: files.get(e.path) ?? '' }))
+      on('fs.write', (_$, e) => {
+        files.set(e.path, e.text)
+        return { value: undefined }
+      })
+      on('fs.list', () => ({ value: [] }))
+      on('process.run', (_$, e) => {
+        const isPill = e.argv[1] === 'wmux.js'
+        const exitCode = isPill && failing-- > 0 ? 1 : 0
+        if (isPill && exitCode === 0) calls.push(e.argv.slice(2))
+        return { value: { exitCode, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+      })
+      on('turn.start', (_$, e) => ({ turnId: e.turnId }))
+      on('turn.complete', () => ({ text: '' }))
+
+      await $.session.start({ cwd: '/x', surface: null, isInteractive })
+      await $.turn.start({ text: 'deliver #29588', turnId: 'main' })
+      await $.tool.call({ tool: 'mcp__session-board__board_status', phase: 'Testing', step: 2, of: 5 })
+      await clock.advance(1_000)
+      await clock.advance(10_000 + failures * 20_000) // heartbeats: nothing changed, nothing sent
+      await $.tool.call({ tool: 'mcp__session-board__board_status', status: 'done', note: '' })
+      await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 'main', reason: 'answer' })
+      await clock.advance(11_000)
+
+      const [, text] = [...files].find(([path]) => /[\\/]sessions[\\/]s1\.json$/.test(path)) ?? []
+      expect(JSON.parse(text ?? '{}').wmux ?? null).toBe(isInteractive ? 'surf-1' : null)
+      expect(calls.filter((c) => c[0] === 'set-indicator').map((c) => c[2])).toEqual(isInteractive ? ['2/5 Testing', 'Done'] : [])
+    })
+  }
 })

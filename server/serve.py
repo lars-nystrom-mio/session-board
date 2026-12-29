@@ -13,6 +13,7 @@ POST api/queue {"action": "add", "workItem": "1234", "cwd": "<a path from projec
                {"action": "limit", "cwd": "<a path from projects>", "max": 2}
                {"action": "open", "cwd": "<a path from projects>"}
                {"action": "orchestrate", "cwd": "<a path from projects>"}
+               {"action": "focus", "sessionId": "<a session id>"}
 
 An item starts when its project has a free slot (one by default, as two
 sessions in one working copy get in each other's way) and fewer than
@@ -37,6 +38,9 @@ page asks first). "orchestrate" does the same with the fixed prompt
 `orchestrate adopt`, at most once per project within ORCHESTRATE_MS: a finishing
 orchestrator starts a successor that adopts the project's solo deliver sessions,
 and two finishing at once must not start two.
+
+"focus" brings a session that runs in wmux to the front there, by the terminal
+its status file names (`wmux`).
 
 Only a work item number and one of the projects that sessions have reported can
 be sent: the server never runs text from a request.
@@ -65,12 +69,16 @@ from pathlib import Path
 
 WORK_ITEM = re.compile(r"^\d{1,9}$")
 ITEM_ID = re.compile(r"^[0-9a-f]{12}$")
+SESSION_ID = re.compile(r"^[0-9a-fA-F-]{8,64}$")
+WMUX_SURFACE = re.compile(r"^surf-[0-9a-f-]{8,64}$")
 MAX_PER_PROJECT = 8
 TICK_S = 5
 GONE_MS = 60_000  # a status file this old belongs to a session that is gone
 START_MS = 180_000  # a started item with no status file after this never came up
 ORCHESTRATE_PROMPT = "orchestrate adopt"
 ORCHESTRATE_MS = START_MS  # a second "orchestrate" for a project inside this is refused
+WMUX_START_S = 45  # how long wmux gets to come up when a session has to start it
+WMUX_ANSWER_S = 40  # a busy PC can take well over the CLI's own 5 s to open a terminal
 KEEP_ENDED = 20  # finished, failed and cancelled items kept for the page
 KEEP_STARTED = 500  # session ids of trimmed items, so their sessions never count as outside ones
 # Memory pressure, in percent of RAM and of the commit limit, that holds the queue:
@@ -338,6 +346,29 @@ def child_env(environ=os.environ) -> dict:
             if not (k == "CLAUDECODE" or k.startswith("CLAUDE_CODE_") or (from_session and k == "NO_COLOR"))}
 
 
+PROJECT_AFFIXES = re.compile(r"^(?:[A-Za-z]+\.)?(.+?)(?:\.(?:API|Api|App|WebApp))?$")
+
+
+def project_label(cwd: str) -> str:
+    """A short project name for a tab: the folder without an org prefix or an
+    API/App suffix, so Mio.SupplyChainFulfilment.API reads SupplyChainFulfilment."""
+    name = Path(cwd).name
+    m = PROJECT_AFFIXES.match(name) if "." in name else None
+    return (m.group(1) if m else name) or name
+
+
+def session_name(cwd: str, prompt: str) -> str:
+    """What a started session is called, which Claude Code also makes the
+    terminal tab's title: what it does, its work item and the project.
+    `deliver #32259` in Mio.SupplyChainFulfilment.API is
+    "Deliver #32259 · SupplyChainFulfilment". An empty prompt gets no name."""
+    if not prompt.strip():
+        return ""
+    role = prompt.strip().lstrip("/").split()[0].capitalize()
+    item = re.search(r"#?\b(\d{3,7})\b", prompt)
+    return f"{role}{f' #{item.group(1)}' if item else ''} · {project_label(cwd)}"
+
+
 def launch_command(claude: str, cwd: str, prompt: str, session_id: str, wt: str | None, profile: str = "") -> list[str]:
     """The command that opens a session; an empty prompt opens an empty one.
 
@@ -353,13 +384,146 @@ def launch_command(claude: str, cwd: str, prompt: str, session_id: str, wt: str 
     return [wt, "-w", "0", "new-tab", *(["-p", profile] if profile else []), "-d", cwd, *args]
 
 
-def find_terminal(names: str, which=shutil.which) -> str | None:
-    """The first of the comma-separated terminals on PATH. wtai is Intelligent
-    Terminal's launcher, which takes the same command line as wt."""
+def find_wmux(environ=os.environ) -> str | None:
+    """wmux.exe where its installer puts it: it isn't on PATH, except as a
+    script inside wmux's own terminals."""
+    for base in (os.path.join(environ.get("LOCALAPPDATA", ""), "Programs"), environ.get("ProgramFiles", "")):
+        exe = os.path.join(base, "wmux", "wmux.exe")
+        if os.path.isabs(exe) and os.path.isfile(exe):
+            return exe
+    return None
+
+
+def find_program(name: str) -> str | None:
+    return find_wmux() if name == "wmux" else shutil.which(name)
+
+
+def find_terminal(names: str, which=find_program) -> str | None:
+    """The first of the comma-separated terminals that is installed. wtai is
+    Intelligent Terminal's launcher, which takes the same command line as wt;
+    wmux is driven through its own CLI (`launch_wmux`)."""
     for name in (n.strip() for n in names.split(",")):
         if name and (path := which(name)):
             return path
     return None
+
+
+def is_wmux(terminal: str | None) -> bool:
+    return bool(terminal) and os.path.basename(terminal).lower() == "wmux.exe"
+
+
+class WmuxTimeout(OSError):
+    """wmux took a request and didn't answer in time, so it may still carry it out: never send it again."""
+
+
+def wmux(exe: str, *args: str, run=subprocess.run) -> dict:
+    """Runs one command of wmux's CLI and returns its JSON answer; raises OSError if it fails.
+
+    The CLI is a Node script beside wmux.exe, which runs it itself, so Node
+    needn't be installed. The WMUX_* variables are dropped, or a server started
+    inside a wmux terminal would act for that terminal.
+    """
+    cli = os.path.join(os.path.dirname(exe), "resources", "cli", "wmux.js")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("WMUX_")}
+    try:
+        out = run([exe, cli, *args], env={**env, "ELECTRON_RUN_AS_NODE": "1", "WMUX_RPC_TIMEOUT_MS": str(WMUX_ANSWER_S * 1000)},
+                  capture_output=True, timeout=WMUX_ANSWER_S + 10, stdin=subprocess.DEVNULL,
+                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except subprocess.TimeoutExpired as e:
+        raise WmuxTimeout(f"wmux {args[0]} didn't answer") from e
+    text = out.stdout.decode("utf-8", "replace").strip()
+    if out.returncode:
+        error = out.stderr.decode("utf-8", "replace").strip() or text or "failed"
+        raise (WmuxTimeout if "timed out after" in error else OSError)(f"wmux {args[0]}: {error}")
+    try:
+        answer = json.loads(text)
+    except ValueError:
+        return {}  # ping answers "pong"
+    return answer if isinstance(answer, dict) else {}
+
+
+def show_wmux(exe: str) -> None:
+    """Starts wmux, or brings its window forward if it already runs. Through
+    Explorer, so that it, and every terminal in it, gets the user's own
+    environment rather than this server's."""
+    subprocess.Popen(["explorer.exe", exe], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def new_wmux_workspace(exe: str, title: str, cwd: str, cli=wmux, show=show_wmux) -> str:
+    """Opens a workspace, a row in wmux's sidebar, and returns its id; starts wmux first if it isn't running."""
+    try:
+        cli(exe, "ping")
+    except OSError:
+        show(exe)
+    deadline = time.monotonic() + WMUX_START_S
+    while True:
+        # Until its window has loaded, wmux refuses or answers without an id, and has opened nothing.
+        try:
+            workspace = cli(exe, "new-workspace", "--title", title, "--cwd", cwd, "--panes", "1").get("workspaceId")
+            if workspace:
+                return workspace
+            error = "no workspace was opened"
+        except WmuxTimeout:
+            raise
+        except OSError as e:
+            error = str(e)
+        if time.monotonic() >= deadline:
+            raise OSError(f"wmux didn't come up: {error}")
+        time.sleep(1)
+
+
+def wmux_line(claude: str, prompt: str, session_id: str, name: str = "") -> str:
+    """The PowerShell line a wmux terminal runs to start a session.
+
+    wmux tells that a terminal runs Claude from the line's first word, so a path
+    that needs no quotes gets none. A session that ends normally closes its
+    terminal, as a Windows Terminal tab does; one that fails leaves its error up.
+    """
+    def quote(s: str) -> str:
+        # PowerShell takes typographic single quotes for plain ones. A line break would end the line.
+        return "'" + re.sub("(['\u2018-\u201b])", r"\1\1", re.sub(r"\s*[\r\n]+\s*", " ", s)) + "'"
+
+    program = claude if re.fullmatch(r"[\w:\\.-]+", claude) else f"& {quote(claude)}"
+    args = ["--session-id", session_id, *(["-n", name] if name else []), *([prompt] if prompt else [])]
+    return (f"{program} {' '.join(quote(a) for a in args)}; "
+            "if ($LASTEXITCODE -eq 0) { wmux close-surface $env:WMUX_SURFACE_ID }")
+
+
+def launch_wmux(exe: str, claude: str, cwd: str, prompt: str, session_id: str, cli=wmux, show=show_wmux) -> None:
+    """Opens a session in a wmux workspace of its own. A queued one stays in the
+    background; an empty one, which someone just asked for, comes to the front."""
+    name = session_name(cwd, prompt)
+    workspace = new_wmux_workspace(exe, name or project_label(cwd), cwd, cli, show)
+    try:
+        surface = cli(exe, "agent", "spawn", "--workspace", workspace, "--cwd", cwd, "--label", "Claude",
+                      "--replace-tab", "--cmd", wmux_line(claude, prompt, session_id, name)).get("surfaceId")
+    except OSError:
+        try:
+            cli(exe, "close-workspace", workspace)
+        except OSError:
+            pass  # the first error says more
+        raise
+    if surface and not prompt:
+        try:
+            focus_wmux(exe, surface, cli, show)
+        except OSError:
+            pass  # the session runs; only its window stayed behind
+
+
+def focus_wmux(exe: str, surface: str, cli=wmux, show=show_wmux) -> None:
+    workspace = cli(exe, "current-workspace", "--surface", surface).get("id")
+    if not workspace:
+        raise OSError("that terminal is no longer open in wmux")
+    cli(exe, "select-workspace", workspace)
+    cli(exe, "focus-surface", surface)
+    show(exe)
+
+
+def focus(surface: str) -> None:
+    exe = find_wmux()
+    if not exe:
+        raise FileNotFoundError("wmux is not installed")
+    focus_wmux(exe, surface)
 
 
 def launch(cwd: str, prompt: str, session_id: str, wt_profile: str = "", terminal: str = "wt") -> None:
@@ -368,7 +532,10 @@ def launch(cwd: str, prompt: str, session_id: str, wt_profile: str = "", termina
     claude = shutil.which("claude")
     if not claude:
         raise FileNotFoundError("claude is not on PATH")
-    cmd = launch_command(claude, cwd, prompt, session_id, find_terminal(terminal), wt_profile)
+    found = find_terminal(terminal)
+    if is_wmux(found):
+        return launch_wmux(found, claude, cwd, prompt, session_id)
+    cmd = launch_command(claude, cwd, prompt, session_id, found, wt_profile)
     flags = subprocess.CREATE_NEW_CONSOLE | subprocess.CREATE_NEW_PROCESS_GROUP
     subprocess.Popen(cmd, cwd=cwd, env=child_env(), creationflags=flags,
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -377,13 +544,14 @@ def launch(cwd: str, prompt: str, session_id: str, wt_profile: str = "", termina
 class Queue:
     """The queue in <board>/queue.json, changed under one lock."""
 
-    def __init__(self, board: Path, prompt: str, idle_ms: int, max_sessions: int, start=launch):
+    def __init__(self, board: Path, prompt: str, idle_ms: int, max_sessions: int, start=launch, focus=focus):
         self.board = board
         self.path = board / "queue.json"
         self.prompt = prompt
         self.idle_ms = idle_ms
         self.max_sessions = max_sessions
         self.start = start
+        self.focus = focus
         self.lock = threading.Lock()
         self.held: str | None = None  # why memory pressure holds new starts
         self.busy: dict[str, int] = {}  # outside sessions holding slots, by project key, as of the last step
@@ -469,6 +637,18 @@ class Queue:
             except (OSError, NotImplementedError) as e:
                 raise ValueError(str(e)) from e
             return {"sessionId": session_id, "cwd": project["path"], "name": project["name"], "startedAt": now}
+        if action == "focus":
+            session_id = body.get("sessionId")
+            if not isinstance(session_id, str) or not SESSION_ID.match(session_id):
+                raise ValueError("sessionId must be a session id")
+            surface = (self.read_board(session_id) or {}).get("wmux")
+            if not isinstance(surface, str) or not WMUX_SURFACE.match(surface):
+                raise ValueError("that session doesn't run in wmux")
+            try:
+                self.focus(surface)
+            except OSError as e:
+                raise ValueError(str(e)) from e
+            return {"sessionId": session_id}
         with self.lock:
             q = self.load()
             item = {}
@@ -512,7 +692,7 @@ class Queue:
                     q["items"].remove(item)
                     q["items"].insert(0, item)
             else:
-                raise ValueError("action must be add, cancel, first, release, limit, open or orchestrate")
+                raise ValueError("action must be add, cancel, first, release, limit, open, orchestrate or focus")
             self.step(q)
             self.save(q)
             return item
@@ -674,8 +854,8 @@ def main() -> None:
     ap.add_argument("--wt-profile", default="PowerShell",
                     help='the Windows Terminal profile a new tab takes its icon and colors from; "" for none')
     ap.add_argument("--terminal", default="wtai,wt",
-                    help="terminals to open a new tab in, first found on PATH wins: wtai is Intelligent Terminal, "
-                         "wt is Windows Terminal; none found opens a console window")
+                    help="terminals to open a new tab in, first one installed wins: wtai is Intelligent Terminal, "
+                         "wt is Windows Terminal, wmux is wmux; none found opens a console window")
     # Find the log first, so that under pythonw.exe an argument error reaches it too.
     pre = argparse.ArgumentParser(add_help=False)
     pre.add_argument("--dir", type=Path, default=default_board_dir())
