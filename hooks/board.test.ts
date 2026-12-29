@@ -1541,8 +1541,13 @@ describe('wmux', () => {
     expect(wmuxPillArgv('node', 'wmux.js', null)).toEqual(['node', 'wmux.js', 'clear-indicator'])
   })
 
-  for (const isInteractive of [true, false]) {
-    test(isInteractive ? 'a session shows its pill once per change' : 'a headless session leaves the pill alone', async ($, on) => {
+  for (const { name, isInteractive, failures } of [
+    { name: 'a session shows its pill once per change', isInteractive: true, failures: 0 },
+    { name: 'a headless session leaves the pill alone', isInteractive: false, failures: 0 },
+    { name: 'a session keeps trying while wmux does not answer', isInteractive: true, failures: 5 },
+  ]) {
+    test(name, async ($, on) => {
+      let failing = failures
       const clock = mock.clock(on, { now: 1_000 })
       mock.env(on, { SESSION_BOARD_DIR: '/board', WMUX_SURFACE_ID: 'surf-1', WMUX_NODE: 'node', WMUX_CLI: 'wmux.js' })
       const files = new Map<string, string>()
@@ -1557,8 +1562,10 @@ describe('wmux', () => {
       })
       on('fs.list', () => ({ value: [] }))
       on('process.run', (_$, e) => {
-        if (e.argv[1] === 'wmux.js') calls.push(e.argv.slice(2))
-        return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+        const isPill = e.argv[1] === 'wmux.js'
+        const exitCode = isPill && failing-- > 0 ? 1 : 0
+        if (isPill && exitCode === 0) calls.push(e.argv.slice(2))
+        return { value: { exitCode, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
       })
       on('turn.start', (_$, e) => ({ turnId: e.turnId }))
       on('turn.complete', () => ({ text: '' }))
@@ -1567,7 +1574,7 @@ describe('wmux', () => {
       await $.turn.start({ text: 'deliver #29588', turnId: 'main' })
       await $.tool.call({ tool: 'mcp__session-board__board_status', phase: 'Testing', step: 2, of: 5 })
       await clock.advance(1_000)
-      await clock.advance(10_000) // heartbeats: nothing changed, nothing sent
+      await clock.advance(10_000 + failures * 20_000) // heartbeats: nothing changed, nothing sent
       await $.tool.call({ tool: 'mcp__session-board__board_status', status: 'done', note: '' })
       await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 'main', reason: 'answer' })
       await clock.advance(11_000)
