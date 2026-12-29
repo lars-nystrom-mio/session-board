@@ -384,10 +384,11 @@ class MessagesView(unittest.TestCase):
                 posts.append(route.request.post_data_json)
                 return route.fulfill(**answer)
             route.fulfill(json=queue)
-        def status(route):
-            route.fulfill(json={**route.fetch().json(), 'wmux': 'surf-1'})
+        path = Path(self.dir.name) / 'sessions' / f'{B}.json'
+        before = path.read_text(encoding='utf-8')
+        self.addCleanup(path.write_text, before, encoding='utf-8')
+        path.write_text(json.dumps({**json.loads(before), 'wmux': 'surf-1'}), encoding='utf-8')
         self.page.route('**/api/queue', api)
-        self.page.route(f'**/sessions/{B}.json', status)
         self.page.reload()
         self.page.wait_for_function('queueServed === true')
         self.tile(A).click()
